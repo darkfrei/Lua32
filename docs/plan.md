@@ -87,6 +87,29 @@ emulator runs on the board unchanged.
   the joystick as a circle dragged with the mouse, the encoder on the mouse wheel; the card is a
   folder on the PC; a button "pull the card" tests hot removal.
 
+### Settings on the card (decided with N)
+
+The card holds `settings.lua` in its root: an ordinary Lua file that returns a table, read by
+the same translator and machine (no second parser, open like everything else). Missing file or
+missing fields: built-in defaults. A broken file: defaults and a message on the screen with the
+line, never a dead console. Example:
+
+```lua
+return {
+  rotation   = 0,        -- 0, 90, 180, 270
+  brightness = 0.8,      -- backlight 0..1
+  volume     = 0.5,
+  autostart  = nil,      -- name of a cartridge folder to start without the menu
+  stick_dead = 0.08,     -- dead zone of the joystick
+  enc_dir    = 1,        -- 1 or -1
+  serial     = true,     -- console on USART1
+  heap_kb    = 48, steps = 200000,
+}
+```
+
+Pins stay in the firmware (a wrong pin map from a card could short a pin); key names and
+which logical key is which are open for later.
+
 ### Pins of the BlackPill (draft, to check against the board and the module)
 
 | function | pins |
@@ -103,8 +126,8 @@ emulator runs on the board unchanged.
 | fixed: USB, SWD, crystals, LED | PA11, PA12, PA13, PA14, PC14, PC15, PH0, PH1, PC13 |
 
 Honest result: with all of this almost no pin is left for `gpio` of cartridges (only the LED
-PC13, and PA9/PA10 if the serial console is not needed). Open decision: read the keys through a
-shift register (74HC165, 3 pins for 8 keys) to free about 6 pins for cartridges.
+PC13, and PA9/PA10 if the serial console is not needed). Decided with N: that is enough, no shift
+register.
 
 ## Steps
 
