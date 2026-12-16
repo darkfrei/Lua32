@@ -697,12 +697,20 @@ The emulator (`src/emu`, feature std, no dependencies): `lua32 emu <cartridge fo
   tick"). Recording drops what is surely invisible (a point outside, a line or triangle whose
   box misses the screen, a degenerate triangle); the call still counts as a gfx call.
 - Coordinates are clamped to -30000..30000 before they are rotated and stored as i16. Beyond that
-  a shape is distorted (a line gets another slope); everything inside is exact. A line that
-  starts far outside costs time (one loop step per pixel of the line, per stripe it touches, at
-  most about 60000 steps per stripe); this is paid by the stripe renderer, not charged in steps.
+  a shape is distorted (a line gets another slope); everything inside is exact.
+- Culling (nothing off the screen is stored or drawn): at record time a pset outside, a line
+  whose box misses the screen (both ends beyond the same side) or that passes a corner without
+  a visible pixel, a triangle whose box misses the screen and a degenerate triangle are dropped:
+  1 step, no list space. When a stripe is drawn, a command whose rows miss the stripe is skipped
+  before any work. A line is cut to the screen and the stripe analytically before its loop: the
+  first visible step n and its error term are computed with integers only (the shorter axis has
+  moved floor((2 m n + M) / (2 M)) times after n steps of the longer one; the division is a
+  shift loop, no 64 bit divide), so only visible pixels are visited and they are exactly the
+  pixels of the whole line (tested against the plain Bresenham, also from 30000 pixels away). A
+  triangle visits only rows of the stripe and columns of the screen inside its box.
 - Steps (the budget of `settings.steps`, one step is about one machine instruction): a call
   costs 1 + the clipped area / 16 for `cls` (4801, a full frame) and `tri` (the clipped box of the
-  triangle), 1 + longest clipped side / 4 for `line`, 1 for `pset` and for everything outside.
+  triangle), 1 + visible pixels / 4 for `line`, 1 for `pset` and for everything outside.
   With the default 200000 steps a tick can fill about 40 screens.
 - Rotation is applied when a command is recorded (`Rot::map`, a turn of the integer lattice, no
   mirror): 0 is as it is, 90 turns the picture clockwise (logical (x, y) -> panel (239 - y, x)),
@@ -736,11 +744,11 @@ The emulator (`src/emu`, feature std, no dependencies): `lua32 emu <cartridge fo
   (at most 50 times a second, 38 KB each, local), paints it into a canvas (turned back by `rot`,
   scaled 2x, crisp pixels, the colours from `pal`) and shows the text console under it as HTML
   text once `draws` is 1; before that the text console fills the canvas as before.
-  `card/shapes` is the example (a turning triangle, lines, points).
+  `card/shapes` (a turning triangle, lines, points) and `card/square` (a square of two triangles that share the diagonal, one colour and two colours) are the examples.
 - Size, measured as in section 12 (minimal firmware `fw_con`, thumbv7em-none-eabihf, opt-level z,
   lto, panic abort): the machine alone does not change (38322 + 1412); the console with graphics
-  is `.text` 46286 + `.rodata` 4640 (before graphics 42578 + 4472), so graphics are +3708 bytes of
-  code and +168 of constants, of which `expand_rgb565` and the palette table are about 150. The
+  is `.text` 47148 + `.rodata` 4640 (before graphics 42578 + 4472), so graphics are +4570 bytes of
+  code (of them 862 for the analytic line clipping) and +168 of constants, of which `expand_rgb565` and the palette table are about 150. The
   firmware also needs RAM: the display list 8192 bytes inside `Console`, one stripe buffer of 1920
   bytes on the stack during `flush`, and for the panel an RGB565 stripe of 7680 bytes (twice
   for double buffering with DMA, 15360), which the firmware owns, not the console.

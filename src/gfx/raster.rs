@@ -71,33 +71,118 @@ pub fn draw_stripe(list: &[u8], y0: usize, out: &mut [u8; STRIPE_BYTES]) {
     }
 }
 
+/// floor(num / den) without a 64 bit division instruction (den > 0)
+fn div(num: u64, den: u64) -> u64 {
+    let (mut q, mut rem) = (0u64, 0u64);
+    for bit in (0..48).rev() {
+        rem = (rem << 1) | ((num >> bit) & 1);
+        q <<= 1;
+        if rem >= den {
+            rem -= den;
+            q |= 1;
+        }
+    }
+    q
+}
+
+/// the line as Bresenham walks it: `major` steps of the longer axis (n = 0 is the first pixel),
+/// after n steps the shorter axis has moved k(n) = floor((2 m n + M) / (2 M)) times
+struct Walk {
+    ax: i64,
+    ay: i64,
+    sx: i32,
+    sy: i32,
+    x_major: bool,
+    /// longest and shortest side in pixels
+    long: i64,
+    short: i64,
+}
+
+impl Walk {
+    fn new(l: [i32; 4]) -> Walk {
+        let [x0, y0, x1, y1] = l;
+        let (ax, ay) = (((x1 - x0).abs()) as i64, ((y1 - y0).abs()) as i64);
+        let x_major = ax >= ay;
+        let (long, short) = if x_major { (ax, ay) } else { (ay, ax) };
+        Walk { ax, ay, sx: if x0 < x1 { 1 } else { -1 }, sy: if y0 < y1 { 1 } else { -1 }, x_major, long, short }
+    }
+
+    /// the smallest n with k(n) >= kk (kk >= 1); short must be > 0
+    fn first_with(&self, kk: i64) -> i64 {
+        let num = (self.long * (2 * kk - 1)) as u64;
+        let den = (2 * self.short) as u64;
+        div(num + den - 1, den) as i64
+    }
+
+    fn minor_moves(&self, n: i64) -> i64 {
+        div((2 * self.short * n + self.long) as u64, (2 * self.long) as u64) as i64
+    }
+}
+
+/// the steps (first, last) of the line whose pixels are on the screen and in the rows
+/// ylo ..= yhi, counted from the first pixel; none when no pixel is. exact: the pixels are
+/// those of the whole line, cut to the rectangle
+pub(super) fn visible_steps(l: [i32; 4], ylo: i32, yhi: i32) -> Option<(u32, u32)> {
+    let [x0, y0, ..] = l;
+    let w = Walk::new(l);
+    if w.long == 0 {
+        let inside = (0..WIDTH).contains(&x0) && (ylo..=yhi).contains(&y0);
+        return inside.then_some((0, 0));
+    }
+    let (p0, ps, plo, phi, q0, qs, qlo, qhi) = if w.x_major {
+        (x0, w.sx, 0, WIDTH - 1, y0, w.sy, ylo, yhi)
+    } else {
+        (y0, w.sy, ylo, yhi, x0, w.sx, 0, WIDTH - 1)
+    };
+    let (p0, ps, plo, phi) = (p0 as i64, ps as i64, plo as i64, phi as i64);
+    let (q0, qs, qlo, qhi) = (q0 as i64, qs as i64, qlo as i64, qhi as i64);
+    // the long axis moves one pixel per step
+    let (mut lo, mut hi) = if ps > 0 { (plo - p0, phi - p0) } else { (p0 - phi, p0 - plo) };
+    lo = lo.max(0);
+    hi = hi.min(w.long);
+    // the short axis moved k times: kl ..= kh
+    let (kl, kh) = if qs > 0 { (qlo - q0, qhi - q0) } else { (q0 - qhi, q0 - qlo) };
+    if kh < 0 {
+        return None;
+    }
+    if w.short == 0 {
+        if kl > 0 {
+            return None;
+        }
+    } else {
+        if kl > 0 {
+            lo = lo.max(w.first_with(kl));
+        }
+        hi = hi.min(w.first_with(kh + 1) - 1);
+    }
+    (lo <= hi).then_some((lo as u32, hi as u32))
+}
+
 fn line(s: &mut Stripe, l: [i32; 4], c: u8) {
     let [x0, y0, x1, y1] = l;
     if y0.max(y1) < s.y0 || y0.min(y1) >= s.y0 + STRIPE_H as i32 || x0.max(x1) < 0 || x0.min(x1) >= WIDTH {
         return;
     }
-    let (dx, dy) = ((x1 - x0).abs(), -(y1 - y0).abs());
-    let (sx, sy) = (if x0 < x1 { 1 } else { -1 }, if y0 < y1 { 1 } else { -1 });
-    let (mut x, mut y, mut err) = (x0, y0, dx + dy);
-    let mut seen = false;
-    loop {
-        if s.inside(x, y) {
-            s.set(x, y, c);
-            seen = true;
-        } else if seen {
-            break;
-        }
-        if x == x1 && y == y1 {
-            break;
-        }
+    let Some((first, last)) = visible_steps(l, s.y0, s.y0 + STRIPE_H as i32 - 1) else { return };
+    let w = Walk::new(l);
+    // the state of the walk at the first visible step
+    let n = first as i64;
+    let k = if w.short == 0 { 0 } else { w.minor_moves(n) };
+    let (nx, ny) = if w.x_major { (n, k) } else { (k, n) };
+    let mut x = x0 + w.sx * nx as i32;
+    let mut y = y0 + w.sy * ny as i32;
+    let (dx, dy) = (w.ax as i32, -(w.ay as i32));
+    let mut err = (w.ax - w.ay - nx * w.ay + ny * w.ax) as i32;
+    for _ in first..=last {
+        s.set(x, y, c);
         let e2 = 2 * err;
         if e2 >= dy {
             err += dy;
-            x += sx;
+            x += w.sx;
         }
         if e2 <= dx {
             err += dx;
-            y += sy;
+            y += w.sy;
         }
     }
 }
@@ -131,6 +216,10 @@ impl Edge {
 
 fn tri(s: &mut Stripe, t: [i32; 6], c: u8) {
     let [ax, ay, mut bx, mut by, mut cx, mut cy] = t;
+    let (top, bottom) = (ay.min(by).min(cy), ay.max(by).max(cy));
+    if bottom < s.y0 || top >= s.y0 + STRIPE_H as i32 {
+        return;
+    }
     let area = orient(ax, ay, bx, by, cx, cy);
     if area == 0 {
         return;

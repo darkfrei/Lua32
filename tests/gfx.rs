@@ -209,6 +209,46 @@ fn clipped_lines_equal_the_unclipped_line_cut_to_the_screen() {
     check_line(239, 0, 0, 319);
 }
 
+#[test]
+fn many_lines_from_far_outside_equal_the_unclipped_line() {
+    let mut r = Rng(77);
+    // endpoints anywhere in the clamp range
+    for _ in 0..600 {
+        check_line(r.range(-30000, 30000), r.range(-30000, 30000), r.range(-30000, 30000), r.range(-30000, 30000));
+    }
+    // lines that pass through the screen from far away, in all directions, steep and flat
+    for _ in 0..900 {
+        let (cx, cy) = (r.range(0, 239), r.range(0, 319));
+        let (dx, dy) = (r.range(-1000, 1000), r.range(-1000, 1000));
+        let k = 25000 / dx.abs().max(dy.abs()).max(1);
+        check_line(cx - dx * k, cy - dy * k, cx + dx * k + r.range(-3, 3), cy + dy * k + r.range(-3, 3));
+    }
+    // axis parallel and exact diagonals from far away
+    for (a, b, c, d) in [(-29000, 7, 29000, 7), (7, -29000, 7, 29000), (-29000, -29000, 29000, 29000), (29000, -29000, -29000, 29000), (-300, 3, 539, 3), (239, -5, 239, 400), (240, -5, 240, 400), (-1, 0, -1, 319), (0, 0, 239, 319), (-30000, 1, 30000, 2), (1, -30000, 2, 30000)] {
+        check_line(a, b, c, d);
+    }
+    // near the edges of the screen, where the entry point is a tie or a corner
+    for _ in 0..1500 {
+        check_line(r.range(-40, 40), r.range(-40, 40), r.range(200, 280), r.range(280, 360));
+        check_line(r.range(200, 280), r.range(-40, 40), r.range(-40, 40), r.range(280, 360));
+    }
+}
+
+#[test]
+fn lines_are_charged_by_their_visible_length() {
+    let mut buf = [0u8; 64];
+    let mut l = new_list(&mut buf);
+    // 240 visible pixels of a line that is 60000 long
+    assert_eq!(l.line(-30000, 7, 30000, 7, 1), Ok(1 + 240 / 4));
+    // a corner cut: 51 pixels are visible
+    let n = l.len();
+    assert_eq!(l.line(-100, 150, 100, -50, 1), Ok(1 + 51 / 4));
+    assert!(l.len() > n);
+    let n = l.len();
+    assert_eq!(l.line(-300, 100, 100, -300, 1), Ok(1));
+    assert_eq!(l.len(), n, "a line that misses the corner is not recorded");
+}
+
 // triangles
 
 #[test]
@@ -525,4 +565,70 @@ fn palette_and_rgb565() {
     expand_rgb565(&buf, &mut short);
     assert_eq!(&short[..4], &out[..4]);
     assert_eq!(&short[4..], &[0, 0]);
+}
+
+// a square of two triangles
+
+/// how many triangles draw each pixel, each triangle drawn in its own pass
+fn coverage(tris: &[[i32; 6]]) -> Vec<u8> {
+    let mut count = vec![0u8; W * H];
+    for t in tris {
+        for (x, y) in tri_pixels(*t) {
+            count[y as usize * W + x as usize] += 1;
+        }
+    }
+    count
+}
+
+fn corner(cx: f32, cy: f32, r: f32, a: f32, k: i32) -> (i32, i32) {
+    let t = a + k as f32 * std::f32::consts::FRAC_PI_2;
+    ((cx + r * t.cos()).floor() as i32, (cy + r * t.sin()).floor() as i32)
+}
+
+#[test]
+fn a_turning_square_of_two_triangles_has_no_gap_and_no_double_pixel() {
+    let mut checked = 0;
+    for (cx, cy, r) in [(120.0, 100.0, 40.0), (50.5, 20.25, 17.0), (120.0, 16.0, 30.0), (200.3, 300.7, 60.0), (10.0, 10.0, 5.0)] {
+        for deg in 0..360 {
+            let a = deg as f32 * std::f32::consts::PI / 180.0;
+            let c: Vec<(i32, i32)> = (0..4).map(|k| corner(cx, cy, r, a, k)).collect();
+            // the two triangles share the diagonal c0 - c2
+            let t1 = [c[0].0, c[0].1, c[1].0, c[1].1, c[2].0, c[2].1];
+            let t2 = [c[0].0, c[0].1, c[2].0, c[2].1, c[3].0, c[3].1];
+            let n = coverage(&[t1, t2]);
+            assert!(n.iter().all(|&v| v <= 1), "double pixel: centre {} {} r {} angle {}", cx, cy, r, deg);
+            // every pixel on the diagonal that the square covers is drawn exactly once
+            let drawn: Vec<(i32, i32)> = (0..H * W).filter(|&i| n[i] == 1).map(|i| ((i % W) as i32, (i / W) as i32)).collect();
+            // the square as one convex polygon, sampled with the same exact rule
+            let want = ref_quad([c[0], c[1], c[2], c[3]]);
+            let Some(want) = want else { continue };
+            assert_eq!(drawn, want, "gap or extra pixel: centre {} {} r {} angle {}", cx, cy, r, deg);
+            checked += 1;
+        }
+    }
+    assert!(checked > 1500, "{}", checked);
+}
+
+/// the pixels of a convex quadrilateral by the sample (e, e * e) rule; none when it is not convex
+fn ref_quad(c: [(i32, i32); 4]) -> Option<Vec<(i32, i32)>> {
+    const B: i128 = 1 << 20;
+    let p = |i: usize| (c[i].0 as i128 * B * B, c[i].1 as i128 * B * B);
+    let w = |a: (i128, i128), b: (i128, i128), q: (i128, i128)| (b.0 - a.0) * (q.1 - a.1) - (b.1 - a.1) * (q.0 - a.0);
+    let turns: Vec<i128> = (0..4).map(|i| w(p(i), p((i + 1) % 4), p((i + 2) % 4)).signum()).collect();
+    if !(turns.iter().all(|&t| t > 0) || turns.iter().all(|&t| t < 0)) {
+        return None;
+    }
+    let s = turns[0];
+    let (lx, hx) = (c.iter().map(|q| q.0).min()?.max(0), c.iter().map(|q| q.0).max()?.min(239));
+    let (ly, hy) = (c.iter().map(|q| q.1).min()?.max(0), c.iter().map(|q| q.1).max()?.min(319));
+    let mut out = vec![];
+    for y in ly..=hy {
+        for x in lx..=hx {
+            let q = (x as i128 * B * B + B, y as i128 * B * B + 1);
+            if (0..4).all(|i| w(p(i), p((i + 1) % 4), q) * s > 0) {
+                out.push((x, y));
+            }
+        }
+    }
+    Some(out)
 }

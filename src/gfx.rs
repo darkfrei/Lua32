@@ -176,11 +176,13 @@ impl<'a> List<'a> {
     pub fn line(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, colour: u8) -> Result<u32, Full> {
         let (ax, ay) = self.point(x0, y0);
         let (bx, by) = self.point(x1, y1);
-        let Some((cx0, cy0, cx1, cy1)) = clip_box(ax.min(bx), ay.min(by), ax.max(bx), ay.max(by)) else {
+        // both ends beyond the same side, or a line that passes the screen by: not recorded
+        if clip_box(ax.min(bx), ay.min(by), ax.max(bx), ay.max(by)).is_none() {
             return Ok(1);
-        };
+        }
+        let Some((first, last)) = raster::visible_steps([ax, ay, bx, by], 0, HEIGHT - 1) else { return Ok(1) };
         self.push(OP_LINE, colour, &[ax, ay, bx, by])?;
-        Ok(1 + (((cx1 - cx0).max(cy1 - cy0) + 1) as u32 >> 2))
+        Ok(1 + ((last - first + 1) >> 2))
     }
 
     /// the pixels whose centre is inside, top-left rule; a degenerate triangle draws nothing
