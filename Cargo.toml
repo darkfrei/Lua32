@@ -9,9 +9,17 @@ repository = "https://github.com/darkfrei/Lua32"
 # features
 #   std   the assembler (src/asm.rs) and helpers for tests and for the compiler on a pc.
 #         off (the default): no_std, no alloc, what runs on the chip
+#   source  the translator of Lua text into an image (src/compile, docs/design.md section 11);
+#           no_std, no alloc, runs on the chip too. std implies it
 [features]
 default = []
-std = []
+source = []
+std = ["source"]
+
+[[bin]]
+name = "lua32"
+path = "src/bin/lua32.rs"
+required-features = ["std"]
 
 [dependencies]
 

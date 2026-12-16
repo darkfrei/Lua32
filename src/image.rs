@@ -9,6 +9,23 @@ use crate::value::Value;
 pub const HEADER: usize = 24;
 pub const MAX_IMPORTS: usize = 64;
 pub const MAX_REGS: usize = 250;
+/// at most 4096 functions and 4096 constants per image: a Func or KStr value holds the module
+/// number in its top 4 bits (docs/design.md, 6)
+pub const MAX_PER_MODULE: u16 = 4096;
+
+/// where string constants of all loaded modules are found (an id has the module in bits 12..16)
+pub trait KStrs {
+    fn string(&self, id: u16) -> Option<&[u8]>;
+}
+
+impl KStrs for Image<'_> {
+    fn string(&self, id: u16) -> Option<&[u8]> {
+        if id >= MAX_PER_MODULE {
+            return None;
+        }
+        self.kstr(id)
+    }
+}
 
 fn sl(b: &[u8], o: usize, n: usize) -> Option<&[u8]> {
     b.get(o..o.checked_add(n)?)
@@ -68,6 +85,25 @@ impl<'p> Image<'p> {
         }
     }
 
+    /// an image for reading only (accessors, `import_use`); nothing is verified
+    pub fn view(b: &'p [u8]) -> Image<'p> {
+        Image::raw(b)
+    }
+
+    /// the first GETNAT of import `idx`: (function, pc); for messages about unknown imports
+    pub fn import_use(&self, idx: u16) -> Option<(u16, u16)> {
+        for f in 0..self.nfuncs {
+            let fi = self.func(f)?;
+            for pc in 0..fi.ncode.min(0xffff) {
+                let w = self.instr(&fi, pc).unwrap_or(0);
+                if opc(w) == GETNAT && fbx(w) == idx as usize {
+                    return Some((f, pc as u16));
+                }
+            }
+        }
+        None
+    }
+
     fn import_index(&self) -> usize {
         HEADER + 4 * self.nconsts as usize
     }
@@ -118,6 +154,14 @@ impl<'p> Image<'p> {
         }
     }
 
+    /// constant i as a machine value, a string gets the module number m in its id
+    pub fn kvalue_m(&self, i: u16, m: u16) -> Value {
+        match self.kvalue(i) {
+            Value::KStr(i) => Value::KStr(m << 12 | i),
+            v => v,
+        }
+    }
+
     pub fn import_name(&self, i: u16) -> Option<&'p [u8]> {
         if i >= self.nimports {
             return None;
@@ -165,7 +209,7 @@ impl<'p> Image<'p> {
         let im = Image::raw(b);
         im.check_header().map_err(|e| fault(e, 0, 0))?;
         im.check_consts().map_err(|e| fault(e, 0, 0))?;
-        im.check_imports(resolve, ids).map_err(|e| fault(e, 0, 0))?;
+        im.check_imports(resolve, ids).map_err(|(e, i)| fault(e, 0, i))?;
         for f in 0..im.nfuncs {
             im.check_func(f)?;
         }
@@ -178,6 +222,9 @@ impl<'p> Image<'p> {
             return Err(Error::BadImage);
         }
         if u32at(b, 16) as usize != b.len() || u32at(b, 20) != 0 || u16at(b, 6) == 0 {
+            return Err(Error::BadImage);
+        }
+        if self.nfuncs > MAX_PER_MODULE || self.nconsts > MAX_PER_MODULE {
             return Err(Error::BadImage);
         }
         if self.nimports as usize > MAX_IMPORTS || self.data_start() > b.len() {
@@ -207,14 +254,14 @@ impl<'p> Image<'p> {
         &self,
         resolve: &mut dyn FnMut(&[u8]) -> Option<u16>,
         ids: &mut [u16; MAX_IMPORTS],
-    ) -> Result<(), Error> {
+    ) -> Result<(), (Error, u16)> {
         for i in 0..self.nimports {
             let o = u32at(self.b, self.import_index() + 4 * i as usize) as usize;
             if o < self.data_start() {
-                return Err(Error::BadImage);
+                return Err((Error::BadImage, 0));
             }
-            let name = self.import_name(i).ok_or(Error::BadImage)?;
-            ids[i as usize] = resolve(name).ok_or(Error::UnknownNative)?;
+            let name = self.import_name(i).ok_or((Error::BadImage, 0))?;
+            ids[i as usize] = resolve(name).ok_or((Error::UnknownNative, i))?;
         }
         Ok(())
     }
@@ -272,6 +319,7 @@ impl<'p> Image<'p> {
             LOADNIL => r(a + b),
             LOADBOOL => r(a) && (c == 0 || skip_ok),
             GETSLOT | SETSLOT => r(a) && bx < self.nslots as usize,
+            GETGLOBAL | SETGLOBAL => r(a) && ks(bx),
             GETFUNC => r(a) && bx < self.nfuncs as usize,
             GETNAT => r(a) && bx < self.nimports as usize,
             GETTABLE | SETTABLE => r(a) && r(b) && r(c),

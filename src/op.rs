@@ -45,8 +45,10 @@ pub const FORPREP: u8 = 41;
 pub const FORLOOP: u8 = 42;
 pub const IPAIRS: u8 = 43;
 pub const PAIRS: u8 = 44;
+pub const GETGLOBAL: u8 = 45;
+pub const SETGLOBAL: u8 = 46;
 /// number of opcodes
-pub const COUNT: u8 = 45;
+pub const COUNT: u8 = 47;
 
 /// mnemonics, indexed by opcode (only for tools and tests)
 #[cfg(feature = "std")]
@@ -55,7 +57,7 @@ pub const NAMES: [&str; COUNT as usize] = [
     "NEWTABLE", "GETTABLE", "SETTABLE", "GETFIELD", "SETFIELD", "SETLIST", "SELF", "ADD", "SUB",
     "MUL", "DIV", "MOD", "POW", "IDIV", "BAND", "BOR", "BXOR", "SHL", "SHR", "UNM", "BNOT", "NOT",
     "LEN", "CONCAT", "JMP", "EQ", "LT", "LE", "TEST", "TESTSET", "CALL", "RETURN", "FORPREP",
-    "FORLOOP", "IPAIRS", "PAIRS",
+    "FORLOOP", "IPAIRS", "PAIRS", "GETGLOBAL", "SETGLOBAL",
 ];
 
 /// the fields of an instruction word

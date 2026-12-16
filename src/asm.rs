@@ -333,7 +333,7 @@ fn one(
 
 fn is_bx(opcode: u8) -> bool {
     use crate::op::*;
-    matches!(opcode, LOADK | LOADI | GETSLOT | SETSLOT | GETFUNC | GETNAT | FORPREP | FORLOOP | IPAIRS | PAIRS)
+    matches!(opcode, LOADK | LOADI | GETSLOT | SETSLOT | GETFUNC | GETNAT | FORPREP | FORLOOP | IPAIRS | PAIRS | GETGLOBAL | SETGLOBAL)
 }
 
 fn operand(b: &mut Builder, a: &str, label: &mut Option<String>) -> Result<i64, String> {

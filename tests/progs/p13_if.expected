@@ -1,0 +1,9 @@
+neg	zero	small	medium	large
+gt3
+le10
+yes
+nil false
+0 is true
+empty string is true
+elseif
+1	-1	0

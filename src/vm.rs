@@ -9,6 +9,7 @@ use crate::ctx::Ctx;
 use crate::error::{Error, Fault};
 use crate::heap::Heap;
 use crate::image::{FuncInfo, Image, MAX_IMPORTS};
+use crate::modules::{Mods, MAX_MODULES};
 use crate::num;
 use crate::op::*;
 use crate::table;
@@ -54,6 +55,17 @@ pub trait Host {
     fn lookup(&self, name: &[u8]) -> Option<u16>;
     /// run host function id (below 0x8000)
     fn call(&mut self, id: u16, cx: &mut Ctx<'_, '_, '_>) -> Result<(), Error>;
+    /// the name of the global function number `i` that starts in the global table, like
+    /// "print" (the machine finds its id with `lookup`); None at the end of the list.
+    /// the default: no names
+    fn global_name(&self, _i: usize) -> Option<&[u8]> {
+        None
+    }
+    /// `require(name)`: write the image of module `name` into `out` and return its length.
+    /// the host may translate Lua text into `out` (feature `source`). the default: not found.
+    fn module(&mut self, _name: &[u8], _out: &mut [u8]) -> Result<usize, Error> {
+        Err(Error::ModuleMissing)
+    }
 }
 
 pub struct Vm<'p, 'm> {
@@ -62,7 +74,9 @@ pub struct Vm<'p, 'm> {
     frames: &'m mut [Frame],
     pub(crate) heap: Heap<'m>,
     pub(crate) lim: Limits,
-    imports: [u16; MAX_IMPORTS],
+    pub(crate) imports: [[u16; MAX_IMPORTS]; MAX_MODULES],
+    pub(crate) mods: Mods<'p>,
+    fb: usize,
     nf: usize,
     pub(crate) steps: u32,
     top: usize,
@@ -75,7 +89,10 @@ pub struct Vm<'p, 'm> {
 }
 
 /// the registers of the running function
-struct Cur {
+struct Cur<'p> {
+    img: Image<'p>,
+    m: u16,
+    sb: usize,
     fi: FuncInfo,
     pc: usize,
     base: usize,
@@ -165,13 +182,28 @@ impl<'p, 'm> Vm<'p, 'm> {
         limits: Limits,
         host: &dyn Host,
     ) -> Result<Vm<'p, 'm>, Fault> {
-        let mut imports = [0u16; MAX_IMPORTS];
+        Vm::with_modules(image, mem, limits, host, &mut [], 0)
+    }
+
+    /// like `new`, with room for `require`: `arena` holds the images of required modules,
+    /// `extra_slots` stack cells are kept for their module slots (docs/design.md, 6)
+    pub fn with_modules(
+        image: &'p [u8],
+        mem: Mem<'m>,
+        limits: Limits,
+        host: &dyn Host,
+        arena: &'p mut [u8],
+        extra_slots: usize,
+    ) -> Result<Vm<'p, 'm>, Fault> {
+        let mut imports = [[0u16; MAX_IMPORTS]; MAX_MODULES];
         let mut resolve = |n: &[u8]| {
             builtins::lookup(n).or_else(|| host.lookup(n).filter(|&i| i < 0x8000).map(|i| 0x8000 | i))
         };
-        let img = Image::load(image, &mut resolve, &mut imports)?;
+        let img = Image::load(image, &mut resolve, &mut imports[0])?;
         let fault = |code| Fault { code, func: 0, pc: 0 };
-        let fb = img.nslots as usize + 1;
+        // the slot area, then the cell of the global table, a scratch cell, the error value
+        let n0 = img.nslots as usize;
+        let fb = n0 + extra_slots + 3;
         let Mem { stack, frames, heap } = mem;
         if stack.len() < fb + 1 {
             return Err(fault(Error::Stack));
@@ -185,6 +217,8 @@ impl<'p, 'm> Vm<'p, 'm> {
             heap,
             lim: limits,
             imports,
+            mods: Mods::new(arena, n0, n0 + extra_slots),
+            fb,
             nf: 0,
             steps: 0,
             top: 0,
@@ -198,7 +232,7 @@ impl<'p, 'm> Vm<'p, 'm> {
     }
 
     fn fbase(&self) -> usize {
-        self.img.nslots as usize + 1
+        self.fb
     }
 
     /// run function 0; returns the number of results
@@ -255,7 +289,11 @@ impl<'p, 'm> Vm<'p, 'm> {
 
     /// the bytes of a string value
     pub fn bytes(&self, v: Value) -> Option<&[u8]> {
-        self.heap.bytes_of(&self.img, v)
+        match v {
+            Value::KStr(i) => self.kstr_global(i),
+            Value::HStr(h) => self.heap.str_bytes(h),
+            _ => None,
+        }
     }
 
     /// the value given to error() (nil after a fault of another kind)
@@ -324,7 +362,7 @@ impl<'p, 'm> Vm<'p, 'm> {
 
     pub(crate) fn tset(&mut self, t: u16, k: Value, v: Value) -> Result<(), Error> {
         let hi = self.live();
-        table::set(&mut self.heap, &self.img, &self.stack[..hi], t, k, v)
+        table::set(&mut self.heap, view!(self), &self.stack[..hi], t, k, v)
     }
 
     fn eq(&self, x: Value, y: Value) -> bool {
@@ -376,7 +414,7 @@ impl<'p, 'm> Vm<'p, 'm> {
     }
 
     fn push_frame(&mut self, a: usize, nargs: usize, f: u16, want: u16) -> Result<(), Error> {
-        let fi = self.img.func(f).ok_or(Error::Call)?;
+        let fi = self.func_info(f).ok_or(Error::Call)?;
         if self.nf >= self.frames.len() || self.nf >= self.lim.depth as usize {
             return Err(Error::Depth);
         }
@@ -450,11 +488,14 @@ impl<'p, 'm> Vm<'p, 'm> {
 
     // the interpreter
 
-    fn load(&mut self) -> Result<Cur, Error> {
+    fn load(&mut self) -> Result<Cur<'p>, Error> {
         let f = *self.frames.get(self.nf.wrapping_sub(1)).ok_or(Error::BadCode)?;
-        let fi = self.img.func(f.func).ok_or(Error::BadCode)?;
+        let m = f.func >> 12;
+        let img = self.image(m as usize).ok_or(Error::BadCode)?;
+        let fi = img.func(f.func & 0xfff).ok_or(Error::BadCode)?;
         self.ffunc = f.func;
-        Ok(Cur { fi, pc: f.pc as usize, base: f.base as usize })
+        let sb = self.mods.sbase[m as usize] as usize;
+        Ok(Cur { img, m, sb, fi, pc: f.pc as usize, base: f.base as usize })
     }
 
     /// run until the frame count is back to `stop`
@@ -468,13 +509,13 @@ impl<'p, 'm> Vm<'p, 'm> {
     }
 
     fn run_loop(&mut self, host: &mut dyn Host, stop: usize) -> Result<(), Error> {
-        let img = self.img;
         let mut cur = self.load()?;
         loop {
             if self.steps == 0 {
                 return Err(Error::Steps);
             }
             self.steps -= 1;
+            let img = cur.img;
             let w = img.instr(&cur.fi, cur.pc).ok_or(Error::BadCode)?;
             self.fpc = cur.pc;
             cur.pc += 1;
@@ -487,7 +528,7 @@ impl<'p, 'm> Vm<'p, 'm> {
             }
             match opc(w) {
                 MOVE => r!(a) = r!(b),
-                LOADK => r!(a) = img.kvalue(fbx(w) as u16),
+                LOADK => r!(a) = img.kvalue_m(fbx(w) as u16, cur.m),
                 LOADI => r!(a) = Value::Int(fsbx(w)),
                 LOADNIL => {
                     for i in a..=a + b {
@@ -500,10 +541,18 @@ impl<'p, 'm> Vm<'p, 'm> {
                         cur.pc += 1;
                     }
                 }
-                GETSLOT => r!(a) = self.stack[fbx(w)],
-                SETSLOT => self.stack[fbx(w)] = r!(a),
-                GETFUNC => r!(a) = Value::Func(fbx(w) as u16),
-                GETNAT => r!(a) = Value::Builtin(self.imports[fbx(w)]),
+                GETSLOT => r!(a) = self.stack[cur.sb + fbx(w)],
+                SETSLOT => self.stack[cur.sb + fbx(w)] = r!(a),
+                GETGLOBAL => {
+                    let t = self.globals(host)?;
+                    r!(a) = self.index(t, Value::KStr(cur.m << 12 | fbx(w) as u16))?;
+                }
+                SETGLOBAL => {
+                    let t = self.globals(host)?;
+                    self.set_index(t, Value::KStr(cur.m << 12 | fbx(w) as u16), r!(a))?;
+                }
+                GETFUNC => r!(a) = Value::Func(cur.m << 12 | fbx(w) as u16),
+                GETNAT => r!(a) = Value::Builtin(self.imports[cur.m as usize][fbx(w)]),
                 NEWTABLE => {
                     let hi = self.live();
                     let t = table::new(&mut self.heap, &self.stack[..hi], b, c)?;
@@ -511,13 +560,13 @@ impl<'p, 'm> Vm<'p, 'm> {
                 }
                 GETTABLE => r!(a) = self.index(r!(b), r!(c))?,
                 SETTABLE => self.set_index(r!(a), r!(b), r!(c))?,
-                GETFIELD => r!(a) = self.index(r!(b), Value::KStr(c as u16))?,
-                SETFIELD => self.set_index(r!(a), Value::KStr(b as u16), r!(c))?,
+                GETFIELD => r!(a) = self.index(r!(b), Value::KStr(cur.m << 12 | c as u16))?,
+                SETFIELD => self.set_index(r!(a), Value::KStr(cur.m << 12 | b as u16), r!(c))?,
                 SETLIST => self.setlist(base, a, b, c)?,
                 SELF => {
                     let obj = r!(b);
                     r!(a + 1) = obj;
-                    r!(a) = self.method(obj, c as u16)?;
+                    r!(a) = self.method(obj, cur.m << 12 | c as u16)?;
                 }
                 ADD..=SHR => r!(a) = arith(opc(w), r!(b), r!(c))?,
                 UNM => {
@@ -612,7 +661,7 @@ impl<'p, 'm> Vm<'p, 'm> {
 
     fn index(&mut self, obj: Value, k: Value) -> Result<Value, Error> {
         match obj {
-            Value::Table(t) => table::get(&mut self.heap, &self.img, t, k),
+            Value::Table(t) => table::get(&mut self.heap, view!(self), t, k),
             _ => Err(Error::Index),
         }
     }
@@ -643,9 +692,9 @@ impl<'p, 'm> Vm<'p, 'm> {
     /// R[B][K[C]] for SELF: a table field, or the builtin string.<name> for a string
     fn method(&mut self, obj: Value, k: u16) -> Result<Value, Error> {
         match obj {
-            Value::Table(t) => table::get(&mut self.heap, &self.img, t, Value::KStr(k)),
+            Value::Table(t) => table::get(&mut self.heap, view!(self), t, Value::KStr(k)),
             v if v.is_str() => {
-                let name = self.img.kstr(k).ok_or(Error::BadCode)?;
+                let name = self.kstr_global(k).ok_or(Error::BadCode)?;
                 let id = builtins::find_method(b"string.", name).ok_or(Error::Index)?;
                 Ok(Value::Builtin(id))
             }
@@ -655,7 +704,7 @@ impl<'p, 'm> Vm<'p, 'm> {
 
     fn length(&mut self, v: Value) -> Result<Value, Error> {
         match v {
-            Value::Table(t) => Ok(Value::Int(table::len(&mut self.heap, &self.img, t)?)),
+            Value::Table(t) => Ok(Value::Int(table::len(&mut self.heap, view!(self), t)?)),
             s if s.is_str() => Ok(Value::Int(self.bytes(s).map_or(0, |b| b.len()) as i32)),
             _ => Err(Error::Index),
         }
@@ -677,7 +726,7 @@ impl<'p, 'm> Vm<'p, 'm> {
         let mut buf = [0u8; num::NUM_BUF];
         let n = match v {
             Value::KStr(i) => {
-                let s = self.img.kstr(i).unwrap_or(&[]);
+                let s = self.kstr_global(i).unwrap_or(&[]);
                 self.heap.str_write(h, off, s);
                 return s.len();
             }
@@ -780,7 +829,7 @@ impl<'p, 'm> Vm<'p, 'm> {
         let Value::Table(t) = self.stack[a] else { return Err(Error::Index) };
         let Value::Int(s) = self.stack[a + 1] else { return Err(Error::BadCode) };
         let i = s.checked_add(1).ok_or(Error::BadCode)?;
-        let v = table::get(&mut self.heap, &self.img, t, Value::Int(i))?;
+        let v = table::get(&mut self.heap, view!(self), t, Value::Int(i))?;
         if v.is_nil() {
             return Ok(false);
         }
@@ -801,5 +850,47 @@ impl<'p, 'm> Vm<'p, 'm> {
         self.stack[a + 2] = k;
         self.stack[a + 3] = v;
         Ok(true)
+    }
+}
+
+impl Vm<'_, '_> {
+    /// the global table (docs/design.md, 6), made at the first use: every builtin and host
+    /// function with a plain name, and `_G` itself
+    fn globals(&mut self, host: &mut dyn Host) -> Result<Value, Error> {
+        let gi = self.fb - 3;
+        if let Value::Table(_) = self.stack[gi] {
+            return Ok(self.stack[gi]);
+        }
+        let hi = self.live();
+        let t = table::new(&mut self.heap, &self.stack[..hi], 0, 12)?;
+        self.stack[gi] = Value::Table(t);
+        let mut i = 0;
+        while let Some((name, id)) = builtins::plain(i) {
+            self.define(t, name, Value::Builtin(id))?;
+            i += 1;
+        }
+        i = 0;
+        while let Some(name) = host.global_name(i) {
+            if let Some(id) = host.lookup(name).filter(|&id| id < 0x8000) {
+                self.define(t, name, Value::Builtin(0x8000 | id))?;
+            }
+            i += 1;
+        }
+        self.define(t, b"_G", Value::Table(t))?;
+        Ok(Value::Table(t))
+    }
+
+    fn define(&mut self, t: u16, name: &[u8], v: Value) -> Result<(), Error> {
+        let s = self.new_str(name.len())?;
+        self.heap.str_write(s, 0, name);
+        let ki = self.fb - 2;
+        self.stack[ki] = Value::HStr(s);
+        let r = self.tset(t, Value::HStr(s), v);
+        self.stack[ki] = Value::Nil;
+        r
+    }
+
+    pub(crate) fn set_cell(&mut self, i: usize, v: Value) {
+        self.put(i, v);
     }
 }

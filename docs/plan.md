@@ -34,6 +34,7 @@ a card can be read and changed; closed (bytecode only) cartridges are not the go
 - Hot removal: a program is translated as a whole into RAM or internal flash before it runs, so
   pulling the card does not stop it. Files read while running (pictures, sounds) give a clear
   error when the card is gone, and the firmware goes back to the menu. A new card is read again.
+- Unloading code is not planned. If a cartridge ever needs more than the free flash, it will be split into scenes (menu, levels) that are replaced as a whole in flash; decided later.
 - The card: an own FAT32 reader (read only first, no dependencies, about 3-5 KB, estimate).
 - Later modules: graphics, sound, pictures and audio files from the card. A full 320x240 frame
   in 16 bit colour needs 150 KB and the F411 has 128 KB of RAM: graphics will need a small
@@ -45,14 +46,33 @@ a card can be read and changed; closed (bytecode only) cartridges are not the go
   bit colour is 1.2 Mbit, so about 25-35 frames per second at most for a full redraw, about 50
   for 240x240 (estimates, not measured). Which controller (ST7789, ILI9341 or another) is open.
 
+## Pins from Lua (decided with N, December 2026)
+
+Pins are live tables: reading or writing a field calls the firmware at once (a special kind of
+table in the machine; `pairs` over it gives nothing, a known exception).
+
+```lua
+mode.PC13 = "out"         -- "in", "in_pullup", "in_pulldown", "out", "analog", "pwm"
+gpio.PC13 = 1             -- digital out, now
+local b = gpio.PA0        -- digital in, now: 0 or 1
+local raw = adc.PA1       -- one ADC conversion now: 0..4095 (PA0-PA7, PB0, PB1; 0..3.3 V)
+pwm.PA8 = 0.25            -- duty 0..1 (the F411 has no DAC: analog out is PWM + RC filter)
+pwm.freq = 20000          -- Hz, per timer; pins on one timer share it
+```
+
+- A wrong mode gives `pin_mode`; a pin the firmware uses (display, card, USB, SWD, crystal)
+  gives `pin_busy`. The list of free pins is in the firmware.
+- Register access needs `unsafe`: it lives in the firmware crate, never in the machine.
+- On the PC the same tables are a model in memory, so tests and the emulator need no hardware.
+
 ## Steps
 
 | step | what | done when |
 |---|---|---|
 | 1 | Image format, loader with checks, the machine, heap and collector, tables, numbers, the library, limits, error codes, the assembler: **done** | tests for every instruction, error and limit; numbers match the reference data |
-| 2 | The translator of `.lua` text into bytecode, one Rust code for PC and chip (feature `source`), a `.bat` for the PC | small programs give the same results as real Lua 5.4 in 32 bit mode; errors name file and line |
-| 3 | The host interface: buttons, time, text output, events (only numbers and text) | a test host; Lust can implement it |
-| 4 | On the BlackPill: own startup code (no cortex-m-rt), running from flash and from RAM; measurement of code size, RAM and speed | numbers in docs |
+| 2 | The translator of `.lua` text into bytecode, one Rust code for PC and chip (feature `source`), reading the text in pieces, `require` between files, a `.bat` for the PC: **done** | small programs give the same results as real Lua 5.4 in 32 bit mode; errors name file and line |
+| 3 | The host interface: live tables (mode, gpio, adc, pwm), buttons, time, text output, events; the PC model of the pins | tests on the PC model; Lust can implement it |
+| 4 | On the BlackPill: own startup code (no cortex-m-rt), real pins (LED PC13, a button, a potentiometer on ADC, PWM), running from flash and from RAM; measurement of code size, RAM and speed | numbers in docs; the LED blinks from Lua |
 | 5 | Cartridges: microSD over SPI, own FAT32 reader, the menu, hot removal | a card with two cartridges; pulling it does not hang the board |
 | 6 | Documentation and guide: what is in the subset, how to write cartridges | README.md, README.ru.md, docs in two languages agree |
 | later | Graphics (SPI display with DMA, stripes), sound, pictures and audio files from the card | a cartridge draws and plays from the card |

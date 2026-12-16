@@ -1,0 +1,12 @@
+12	12	12	HELLO, WORLD	hello, world
+Hello	World	World	Worl	Hello, World			Hel
+72	100	72
+Hi			ababab	ab,ab,ab
+8	5	9	nil	1	0
+3	nil
+bcde	MIXED	-----
+12	1.5	true	nil	s
+12	31	100.0	nil	nil	nil	5.0
+-7	3	10	nil	nil	0.5
+string	number	number	nil	table	function	boolean
+2	195	169

@@ -1,0 +1,3 @@
+idle>running running>paused paused!start paused>running running>idle idle!resume idle>running running>idle idle>idle
+idle
+red,green,yellow,red,green,yellow,red,green,yellow	20

@@ -3,7 +3,7 @@
 
 use crate::error::Error;
 use crate::heap::{fnv1a, Dims, Heap, K_TABLE};
-use crate::image::Image;
+use crate::image::KStrs;
 use crate::num;
 use crate::value::Value;
 
@@ -27,9 +27,9 @@ fn norm(k: Value) -> Value {
     }
 }
 
-fn hash_key(h: &mut Heap, img: &Image, k: Value) -> u32 {
+fn hash_key(h: &mut Heap, img: &dyn KStrs, k: Value) -> u32 {
     match k {
-        Value::KStr(i) => img.kstr(i).map_or(0, fnv1a),
+        Value::KStr(i) => img.string(i).map_or(0, fnv1a),
         Value::HStr(s) => h.str_hash(s),
         Value::Int(i) => (i as u32).wrapping_mul(0x9e37_79b1),
         Value::Float(f) => f.to_bits().wrapping_mul(0x9e37_79b1),
@@ -39,14 +39,14 @@ fn hash_key(h: &mut Heap, img: &Image, k: Value) -> u32 {
     }
 }
 
-fn key_eq(h: &Heap, img: &Image, a: Value, b: Value) -> bool {
+fn key_eq(h: &Heap, img: &dyn KStrs, a: Value, b: Value) -> bool {
     if a.is_str() && b.is_str() {
         return h.bytes_of(img, a) == h.bytes_of(img, b);
     }
     a == b
 }
 
-fn probe(h: &mut Heap, img: &Image, d: Dims, k: Value) -> Probe {
+fn probe(h: &mut Heap, img: &dyn KStrs, d: Dims, k: Value) -> Probe {
     if d.hcap == 0 {
         return Probe::Full;
     }
@@ -78,7 +78,7 @@ pub fn new(h: &mut Heap, roots: &[Value], narr: usize, nhash: usize) -> Result<u
 }
 
 /// t[k]; nil for a missing key, nil and nan
-pub fn get(h: &mut Heap, img: &Image, t: u16, k: Value) -> Result<Value, Error> {
+pub fn get(h: &mut Heap, img: &dyn KStrs, t: u16, k: Value) -> Result<Value, Error> {
     let o = h.obj(t, K_TABLE)?;
     let d = h.dims(o);
     let k = norm(k);
@@ -99,7 +99,7 @@ pub fn get(h: &mut Heap, img: &Image, t: u16, k: Value) -> Result<Value, Error> 
 /// t[k] = v. the values must be alive (in registers or in tables that are).
 pub fn set(
     h: &mut Heap,
-    img: &Image,
+    img: &dyn KStrs,
     roots: &[Value],
     t: u16,
     k: Value,
@@ -128,7 +128,7 @@ pub fn set(
 
 fn set_hash(
     h: &mut Heap,
-    img: &Image,
+    img: &dyn KStrs,
     roots: &[Value],
     t: u16,
     k: Value,
@@ -158,7 +158,7 @@ fn set_hash(
 }
 
 /// a bigger hash part; entries whose value is nil are dropped
-fn rehash(h: &mut Heap, img: &Image, roots: &[Value], t: u16) -> Result<(), Error> {
+fn rehash(h: &mut Heap, img: &dyn KStrs, roots: &[Value], t: u16) -> Result<(), Error> {
     let o = h.obj(t, K_TABLE)?;
     let d = h.dims(o);
     let mut live = 0;
@@ -195,7 +195,7 @@ fn rehash(h: &mut Heap, img: &Image, roots: &[Value], t: u16) -> Result<(), Erro
 
 /// the array part doubles (at least 4); keys that now fit move out of the hash part; then the
 /// key acap + 1 gets v
-fn grow_array(h: &mut Heap, img: &Image, roots: &[Value], t: u16, v: Value) -> Result<(), Error> {
+fn grow_array(h: &mut Heap, img: &dyn KStrs, roots: &[Value], t: u16, v: Value) -> Result<(), Error> {
     let o = h.obj(t, K_TABLE)?;
     let d = h.dims(o);
     let ncap = (d.acap * 2).clamp(4, MAX_ARRAY);
@@ -222,7 +222,7 @@ fn grow_array(h: &mut Heap, img: &Image, roots: &[Value], t: u16, v: Value) -> R
 }
 
 /// #t: a border of the table
-pub fn len(h: &mut Heap, img: &Image, t: u16) -> Result<i32, Error> {
+pub fn len(h: &mut Heap, img: &dyn KStrs, t: u16) -> Result<i32, Error> {
     let o = h.obj(t, K_TABLE)?;
     let d = h.dims(o);
     let cell = |h: &Heap, i: usize| h.get_val(d.abase + 8 * (i - 1));

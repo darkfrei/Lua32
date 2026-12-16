@@ -27,6 +27,10 @@ pub enum Error {
     ForLimit,
     ForStep,
     ForStepZero,
+    ModuleMissing,
+    ModuleCycle,
+    ModuleLoad,
+    ModuleLimit,
 }
 
 impl Error {
@@ -57,6 +61,10 @@ impl Error {
             Error::ForLimit => ("for_limit", "the limit of a for loop must be a number"),
             Error::ForStep => ("for_step", "the step of a for loop must be a number"),
             Error::ForStepZero => ("for_step_zero", "the step of a for loop is zero"),
+            Error::ModuleMissing => ("module_missing", "require: no such module; error_value is its name"),
+            Error::ModuleCycle => ("module_cycle", "require: the module is still loading (a cycle)"),
+            Error::ModuleLoad => ("module_load", "require: the module could not be translated or loaded"),
+            Error::ModuleLimit => ("module_limit", "require: too many modules, or no room for one")
         }
     }
 

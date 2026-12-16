@@ -34,10 +34,11 @@ Values: nil, boolean, integer (i32), float (f32), string (immutable bytes), tabl
 this crate or a function of the host).
 
 Not in the subset: metatables, closures (functions inside functions), coroutines, `...`, pcall,
-string patterns, goto, load, require, io, os, utf8. String methods `s:sub(1, 2)` work (SELF).
+string patterns, goto, load, io, os, utf8. `require` is in (section 6, modules). String methods `s:sub(1, 2)` work (SELF).
 
-Locals of the main chunk and globals are module slots (section 5): fixed cells that live as long
-as the machine. Functions are defined only at file level; a function reads and writes slots.
+Locals of the main chunk are module slots (section 5): fixed cells that live as long as the
+machine. Globals are one table of the whole program (section 6, globals): every file
+sees the same variables, like Lua's `_G`. Functions are defined only at file level.
 
 ## 3. Numbers (Lua 5.4 rules with 32 bit numbers)
 
@@ -117,6 +118,9 @@ lines           per function: u16 count, then count x (u16 pc, u16 line): the li
                 instruction from that pc on. Only tools and error reports read it.
 ```
 
+Step 2 limit: at most 4096 functions and 4096 constants per image (the module number takes the top 4
+bits of a `Func` or `KStr` value, section 6).
+
 Checks when an image is loaded (`bad_image` for the layout, `bad_code` for instructions): magic,
 version, size equals the slice length, every offset and length inside the image, every constant
 well formed, nregs at most 250, nparams at most nregs, every instruction checked below, the last
@@ -166,6 +170,8 @@ s = slot, j = jump target inside the function).
 | 42 | FORLOOP | A sBx | numeric for: next step, jump back with pc += sBx | A+3 r, j |
 | 43 | IPAIRS | A sBx | `for i, v in ipairs(R[A])`, state R[A+1]: next i; if R[A][i] is nil then pc += sBx else R[A+2] = i, R[A+3] = value | A+3 r, j |
 | 44 | PAIRS | A sBx | `for k, v in pairs(R[A])`, state R[A+1]: next non-nil entry; none: pc += sBx; else R[A+2] = key, R[A+3] = value | A+3 r, j |
+| 45 | GETGLOBAL | A Bx | R[A] = G[K[Bx]], G is the global table | A r, Bx ks |
+| 46 | SETGLOBAL | A Bx | G[K[Bx]] = R[A] | A r, Bx ks |
 
 `truthy(v)` is false only for nil and false. The compiler puts `0` into the state register before
 IPAIRS / PAIRS (LOADI) and ends the loop body with a JMP back to the IPAIRS / PAIRS instruction.
@@ -256,7 +262,9 @@ Names may change while you build it if the meaning stays; record the change here
   - The collector marks the stack up to the end of the running frame (the end of the argument and
     result area of a running builtin, or `top` when later), so what lies above is not kept.
   - `Image::load(bytes, resolve, ids)` is the loader (`ids` gets the builtin id of every import).
-    Load errors are `Fault` with func and pc of the bad instruction (0 for layout errors).
+    Load errors are `Fault` with func and pc of the bad instruction (0 for layout errors); for
+    `unknown_native` the `pc` is the import index (`Image::view(b).import_name(i)` gives the name,
+    `import_use(i)` the first GETNAT, whose line `line_of` gives).
   - A fault keeps the function and pc where the error was first raised, also when it came out of
     a Lua function called by a builtin.
   - `Ctx` (see section 7) has `call` only for builtins of this crate: a host function gets `call`
@@ -269,6 +277,56 @@ Names may change while you build it if the meaning stays; record the change here
   with `host.lookup`. `Value::Builtin(id)`: ids below 0x8000 are builtins of this crate, the others
   are `0x8000 | host id`.
 
+Step 2 decisions for section 6 (modules, `require`; asked by N):
+- One machine holds up to 16 images (`MAX_MODULES`): module 0 is the main image, the others are
+  loaded by `require`. `Value::Func(u16)` and `Value::KStr(u16)` carry the module in bits 12..16
+  and the function or constant index in bits 0..12 (module 0 values are unchanged). `Value` is
+  still 8 bytes. GETFUNC, LOADK, GETFIELD, SETFIELD, SELF, GETSLOT, SETSLOT, GETNAT use the
+  module of the running function; the compiler and the images are not aware of it.
+- Slots: `Vm::with_modules(image, mem, limits, host, arena, extra_slots)`; `Vm::new` is the same
+  with an empty arena and no extra slots. The slot area is `nslots(module 0) + extra_slots` cells
+  at the bottom of the stack; module k gets its `nslots + 1` cells from it when it is loaded
+  (the last one is the result cell of the module, a root of the collector). The error value
+  and the frame area follow the whole slot area (`fbase = nslots + extra_slots + 3`: the cell of the global table, a scratch cell and the error value come between; the stack needs `fbase + 1` cells).
+- Globals are one ordinary table, as Lua's `_G` (asked by N): a free name that is not a library
+  prefix is a global variable, read or written with GETGLOBAL / SETGLOBAL on the string constant
+  of the name, through the normal table code (limits: table size, `heap_full`). The table is a
+  heap table whose cell is `stack[fbase - 3]` (a root; `fbase - 2` is a scratch cell, `fbase - 1`
+  the error value). It is made at the first global access (so programs that use no global
+  cost no heap) and holds every builtin with a plain name (`print` of the host, `type`,
+  `tostring`, `tonumber`, `assert`, `error`, `require`, ...) as `Value::Builtin`, the host
+  functions listed by `Host::global_name(i)` (default: none; `lookup` gives the id), and `_G`
+  itself. So `print = nil` or `print = f` in one file works for every file, a function defined
+  in one file by `function name()` is called by name in another, `_G["x"]`, `_G.x = 1` and
+  `pairs(_G)` work, and calling a nil global gives `call` with `(global 'name')`
+  (`Vm::callee_global(&fault)`). Cost: the keys of the builtins are heap strings made at that
+  first access (about 0.5 KB of heap), a read or write hashes the name bytes each time
+  (no stored hash): 1,000,000 `counter = counter + 1` with a global take about 34 ms more than
+  with a main-chunk local (PC, release; about 75 ms against 41 ms including start-up).
+  Known deviations from Lua: `_G.math`, `_G.string`, `_G.table` are nil (the libraries are
+  compile-time imports, not tables), and a builtin that is set to nil is not restored.
+  Library names (`math.nothing`, `host.nothing`) stay imports: `unknown_native`.
+- Images of required modules live in `arena: &'p mut [u8]` (RAM given by the host): first the
+  module name, then the image. The main image may stay in flash. Locals of a file are private
+  to its module (they are slots of that module); files talk through globals and through what
+  they return.
+- `Host` got one method with a default (`Err(ModuleMissing)`):
+  `fn module(&mut self, name: &[u8], out: &mut [u8]) -> Result<usize, Error>`: write the image
+  of module `name` (for `require("a.b")` the name is `a.b`) into `out`, return its length. The
+  host reads the file and calls the translator (feature `source`) with its own work area, or
+  copies a ready image. The machine verifies it like any image.
+- `require(name)` is a builtin (section 7). The first call asks the host, loads, runs function 0
+  of the module with no arguments and keeps its first result (nil becomes `true`, like Lua's
+  `package.loaded`); later calls return the same value without running anything. Errors:
+  `module_missing` (the host has no such module), `module_cycle` (the module is still running),
+  `module_load` (the host could not translate it, or the image is bad, or it failed before),
+  `module_limit` (16 modules, no room in the arena or in the slot area). For these four errors
+  `error_value()` is the module name (an error inside a module keeps its own place).
+  A name is at most 63 bytes. Unlike Lua, `require` returns one value (no loader data).
+- `Vm::locate(&fault) -> Option<(file name, line)>` gives the file and line of a fault in any
+  module (`line_of` works on one image and a local function index).
+- Lazy: a file that is never required is never read or translated.
+
 ## 7. Builtins
 
 A builtin is `fn(&mut Ctx) -> Result<(), Error>`. `Ctx` gives the arguments (`nargs`, `arg(i)`,
@@ -278,7 +336,7 @@ Every heap value a builtin holds across an allocation must be in a stack registe
 or result registers), so the collector sees it.
 
 The library (names exactly as in Lua):
-- base: `type`, `tostring`, `tonumber` (one argument), `assert`, `error`.
+- base: `type`, `tostring`, `tonumber` (one argument), `assert`, `error`, `require` (section 6).
 - math: `floor`, `ceil` (an integer when it fits, else a float), `abs`, `min`, `max`, `sqrt`,
   `sin`, `cos`, `tan`, `exp`, `log` (natural, or with a base), `fmod`, `tointeger`, `type`.
   `math.pi`, `math.huge`, `math.maxinteger`, `math.mininteger` are constants of the compiler.
@@ -353,7 +411,7 @@ with `table_new` must go to `ret` (or into a live table) before the next allocat
 `Error` is a small enum; `code()` gives a short name, `hint()` one line of advice. Codes:
 `bad_image bad_code unknown_native steps depth stack heap_full bad_ref arith compare concat index
 call table_index_nil table_index_nan div_zero mod_zero bitwise str_too_long args user
-for_init for_limit for_step for_step_zero`.
+for_init for_limit for_step for_step_zero module_missing module_cycle module_load module_limit`.
 `error(v)` gives `user`; `error_value()` gives v. A fault reports the function and pc where it
 happened; `line_of` turns them into a source line when the image has lines.
 
@@ -378,3 +436,101 @@ panic abort, own `memory.x`) gives `.text` 35186 and `.rodata` 1356 bytes with t
 about 3.8 KB above the 32 KB budget. Largest parts: machine (`Vm` with the interpreter) 8.3 KB,
 `num` 7.4 KB, `lib_string` 4.2 KB, `compiler_builtins` memcpy / memmove 2.9 KB, `lib_table`
 2.5 KB, `heap` 2.3 KB, `Vm::new` (inlined in the start code) 2.0 KB, `lib_math` 1.2 KB.
+
+## 11. The translator of Lua text (step 2, feature `source`)
+
+One Rust translator turns `.lua` text into an image (section 5). The same code runs on the PC and
+on the chip: no_std, no alloc, no dependencies, no unsafe; the caller gives a work area and an
+output buffer. With the machine it is the interpreter of open cartridges (docs/plan.md).
+
+```rust
+pub fn compile(src: &[u8], name: &[u8], work: &mut [u8], out: &mut [u8]) -> Result<usize, SyntaxError>;
+pub fn compile_from(src: &mut dyn Source, name: &[u8], work: &mut [u8], out: &mut [u8]) -> Result<usize, SyntaxError>;
+pub trait Source { fn read(&mut self, buf: &mut [u8]) -> usize; }   // 0 = end; impl for &[u8]
+pub struct SyntaxError { pub code: &'static str, pub line: u32, pub hint: &'static str }
+```
+
+Decisions (step 2):
+- One pass, like Lua's own (the code generator is a port of the ideas of lcode.c, the parser of
+  lparser.c, the lexer of llex.c; own Rust code): text is read once and bytecode written at once,
+  no tree. The result is the number of bytes of the image in `out`.
+- The text is read through `Source` in pieces: the lexer keeps a window of 512 bytes (`WINDOW`, the
+  first region of the work area) and one current byte; nothing else of the text is kept. Names are
+  interned (a name id), strings go to a scratch region, so a token is limited, not the file: a name
+  or number over 128 bytes, a string over 65535 bytes gives `token_too_long`. Tests translate every
+  test program from readers that give 1, 7 and 512 bytes at a time; the images are identical.
+- The work area is one slice cut into regions that grow on demand (`zone.rs`; growing a region
+  moves the later ones): window, names, constants, imports, function table, finished
+  functions, main code and lines, current function code and lines, scope stack, scratch.
+  `work_full` / `out_full` when it does not fit. Measured: the largest test program (1.4 KB of text)
+  needs 2.3 KB, 20 KB of text (640 dense lines) needs 24.6 KB, so a cartridge of 500 such lines
+  needs about 19 KB (the estimate of 16 KB was a little low).
+- The syntax: the whole Lua 5.4 syntax of the subset: `local` (with `<const>` and `<close>`
+  refused), assignment and multiple assignment (up to 40 targets), `function name()`,
+  `local function`, `function t.a.b()`, `function t:m()` (self), `if/elseif/else`, `while`,
+  `repeat/until` (the condition sees the locals of the body), numeric `for`,
+  `for k, v in pairs(e)` and `for i, v in ipairs(e)` (only these two forms, with one expression
+  in the parentheses), `break` (anywhere in a loop), `return` (last statement of a block, also of
+  the main chunk), `do ... end`, table constructors (`{1, 2, x = 3, [k] = v}`, a call as the last
+  item spreads its results), all operators with Lua's precedence and right associativity of `..`
+  and `^`, method calls `a:b(...)`, calls with a string or table argument, string literals with
+  every Lua escape (`\n \t \\ \" \' \ddd \xhh \z \u{...}`), long strings and long comments,
+  numbers (through `num::parse`), integer division and bitwise operators.
+- Functions: only at file level (not inside another function). A function expression
+  (`local f = function(dt) ... end`, `t.f = function ...`, `return function ...`) is allowed in the
+  main chunk. A function inside a function gives `nested_function`; `...` gives `varargs`; `goto`
+  and labels give `goto`; attributes give `attrib`.
+- Names: a local of the main chunk is a module slot, also in nested blocks and loops (a slot is
+  never reused; `local x` in a loop starts as nil each time); the variables of `for` loops and
+  all locals of functions are registers. A function reads main-chunk locals with GETSLOT; it can
+  not use a `for` variable of the main chunk (`capture`). Any other free name is a global: GETGLOBAL
+  or SETGLOBAL with the constant of the name (section 6, globals are one table); `print` is a
+  global that starts as the print function. Nothing is decided at the end of the file.
+  `math`, `string`, `table` and `host` are library prefixes: `math.floor`, `string.format`,
+  `host.led` become imports with that name (also `local floor = math.floor`); `math.pi`,
+  `math.huge`, `math.maxinteger`, `math.mininteger` become constants. A prefix used alone
+  (`local m = math`, `math = 1`, `math["floor"]`) gives `library_value`. Unless a local of that
+  name shadows it. Globals are shared by all files, as in Lua.
+- Constants folded where Lua would give the same result (arithmetic, bitwise and unary minus on
+  numbers; not for results that are nan or zero floats, not `/` by zero, not `^`); string
+  concatenation of constants is not folded. Never fold anything that could fail.
+- Every instruction gets its source line (the lines section); calls and operators get the line
+  of the operator or the opening parenthesis, as Lua does.
+- Limits: 200 locals per function (registers), 250 registers, 4095 constants and functions per
+  file (4096 with the module bits), 64 imports, 30000 instructions per function, 100 levels of
+  nesting (expressions, blocks, calls), 64 nested blocks, field-name constants 0..255 for
+  GETFIELD/SETFIELD/SELF (a larger index uses LOADK + GETTABLE; a method name with a larger index
+  gives `too_many_consts`), 12750 positional items in one table constructor.
+- Error codes (one line hint each; the line is the line of the token where the problem was seen,
+  of the start of an unfinished string, of the name for `library_value`): `syntax` (not valid
+  here: expression that is not a call, assigning to a value), `unexpected` (an unexpected word or
+  sign, also a missing `end`: the line is the line of the end of the text), `unfinished_string`,
+  `bad_escape`, `bad_number`, `too_many_locals`, `too_many_registers`, `too_many_consts`,
+  `too_many_imports`, `nested_function`, `varargs`, `goto`, `attrib`, `library_value`,
+  `break_outside`, `work_full`, `out_full`; added in step 2: `for_in` (for-in only accepts
+  pairs(e) and ipairs(e)), `capture` (a function uses a `for` variable of the main chunk),
+  `too_long` (more than 30000 instructions in one function), `too_deep`, `token_too_long`.
+
+Tools on the PC (feature std): `lua32 compile file.lua` writes `file.l32`; `lua32 run file.lua`
+translates and runs it with a host that gives `print` (like Lua's: values separated by tabs,
+`tostring` rules, a newline) and resolves `require("a.b")` as `a/b.lua` in the folder of the main
+file (`host_std.rs`). Errors are printed as `file:line: code: hint`; a runtime fault uses
+`line_of`, a fault in a required file names that file; the error value of `error()` or of a failed
+`require` follows in parentheses. `compile.bat` and `run.bat` take a file dropped on them.
+
+Tests: `tests/progs/*.lua` (51 programs) and `tests/progs/mNN_*/main.lua` (6 programs of several
+files); each runs in Lua32 (print captured) and in real Lua 5.4 in 32 bit mode (`tools/ref`, outputs
+in `*.expected`, regenerated by `tools/ref/gen_progs.sh`); the outputs must be equal.
+`compile_errors` (every error code with its line, refused forms), `runtime` (file and line of
+faults, `error()`, require errors, a never required file with a syntax error does not matter),
+`modules` (the machine side of `require`), `compile_fuzz` (26000 cases: random bytes, token soups,
+mutated programs, small work areas; an accepted image must load and runs a few steps).
+
+Size (measured: `/home/claude/measure/fw_src`, thumbv7em-none-eabihf, opt-level z, lto, panic
+abort): the machine with the library and `require` without the translator `.text` 38050 +
+`.rodata` 1384 (step 1 alone: 35186 + 1356; modules and `require` cost about 1.9 KB, the global table
+another 1.0 KB); with the translator (`compile` called on a text, 16 KB work area)
+`.text` 58844 + `.rodata` 3516: the translator is about 20.8 KB of code and 2.1 KB of constants
+(error hints, keywords). The budget of
+32 KB is for the machine; the translator on the chip is extra and has to fit in the rest of the
+512 KB flash.

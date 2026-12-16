@@ -1,0 +1,7 @@
+local m = require("lib.math2")
+print(m.square(5), m.cube(3))
+local n = require("lib.nothing")
+print(n)
+local n2 = require("lib.nothing")
+print(n2, n == n2)
+print(require("lib.math2") == m)

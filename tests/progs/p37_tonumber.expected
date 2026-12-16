@@ -1,0 +1,10 @@
+10	10.5	-3	16	1000.0	7
+nil	nil	nil	12	1.5
+2147483647	2.147484e+09	-2147483648	-2.147484e+09
+-1	2147483647	nil	nil	nil
+1	-1.5	1e+20	2.147484e+09	true	false	nil
+true	true	true
+string	true
+true	true	true
+10
+true	v	10

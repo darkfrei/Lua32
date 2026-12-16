@@ -10,7 +10,7 @@
 // a value inside an object is 8 bytes (Value::encode).
 
 use crate::error::Error;
-use crate::image::Image;
+use crate::image::KStrs;
 use crate::value::Value;
 
 const HDR: usize = 16;
@@ -342,9 +342,9 @@ impl<'m> Heap<'m> {
     }
 
     /// the bytes of a string value
-    pub fn bytes_of<'a>(&'a self, img: &Image<'a>, v: Value) -> Option<&'a [u8]> {
+    pub fn bytes_of<'a>(&'a self, img: &'a dyn KStrs, v: Value) -> Option<&'a [u8]> {
         match v {
-            Value::KStr(i) => img.kstr(i),
+            Value::KStr(i) => img.string(i),
             Value::HStr(h) => self.str_bytes(h),
             _ => None,
         }

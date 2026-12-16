@@ -183,8 +183,7 @@ impl<'a, 'p, 'm> Ctx<'a, 'p, 'm> {
         match src {
             Value::HStr(s) => self.vm.heap.str_copy(d, doff, s, soff, len),
             Value::KStr(i) => {
-                let img = self.vm.img;
-                let part = img.kstr(i).and_then(|b| b.get(soff..soff.checked_add(len)?));
+                let part = self.vm.kstr_global(i).and_then(|b| b.get(soff..soff.checked_add(len)?));
                 if let Some(p) = part {
                     self.vm.heap.str_write(d, doff, p);
                 }
@@ -203,7 +202,7 @@ impl<'a, 'p, 'm> Ctx<'a, 'p, 'm> {
 
     pub fn table_get(&mut self, t: Value, k: Value) -> Result<Value, Error> {
         match t {
-            Value::Table(h) => table::get(&mut self.vm.heap, &self.vm.img, h, k),
+            Value::Table(h) => table::get(&mut self.vm.heap, view!(self.vm), h, k),
             _ => Err(Error::Args),
         }
     }
@@ -217,7 +216,7 @@ impl<'a, 'p, 'm> Ctx<'a, 'p, 'm> {
 
     pub fn table_len(&mut self, t: Value) -> Result<i32, Error> {
         match t {
-            Value::Table(h) => table::len(&mut self.vm.heap, &self.vm.img, h),
+            Value::Table(h) => table::len(&mut self.vm.heap, view!(self.vm), h),
             _ => Err(Error::Args),
         }
     }

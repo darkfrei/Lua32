@@ -1,0 +1,13 @@
+local s = "Hello, World"
+print(#s, s:len(), string.len(s), s:upper(), s:lower())
+print(s:sub(1, 5), s:sub(8), s:sub(-5), s:sub(-5, -2), s:sub(0), s:sub(5, 2), s:sub(100), s:sub(-100, 3))
+print(s:byte(1), s:byte(-1), s:byte(1, 3), s:byte(100))
+print(string.char(72, 105), string.char(), ("x"):rep(0), ("ab"):rep(3), ("ab"):rep(3, ","))
+print(s:find("World", 1, true), s:find("o", 1, true), s:find("o", 6, true), s:find("zzz", 1, true), s:find("", 1, true))
+print(("abc"):find("c", 1, true), ("abc"):find("b", -1, true))
+print(string.sub("abcdef", 2, -2), string.upper("mIxEd"), string.rep("-", 5))
+print(tostring(12), tostring(1.5), tostring(true), tostring(nil), tostring("s"))
+print(tonumber("12"), tonumber("  0x1F  "), tonumber("1e2"), tonumber("abc"), tonumber("12abc"), tonumber(""), tonumber("5."))
+print(tonumber("-7"), tonumber("+3"), tonumber(" 10 "), tonumber("1 2"), tonumber("0x"), tonumber(".5"))
+print(type(s), type(1), type(1.5), type(nil), type({}), type(print), type(true))
+print(#"é", ("é"):byte(1, 2))

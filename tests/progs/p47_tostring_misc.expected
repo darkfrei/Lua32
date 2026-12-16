@@ -1,0 +1,9 @@
+nil	boolean	number	string	table	function	function
+nil	12	-0.5
+5	1234
+3	nil	d
+float key	1
+big	big
+table key	bool key	nil
+nil
+5	50

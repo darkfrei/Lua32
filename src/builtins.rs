@@ -19,6 +19,7 @@ static TABLE: &[(&str, BuiltinFn)] = &[
     ("tonumber", b_tonumber),
     ("assert", b_assert),
     ("error", b_error),
+    ("require", b_require),
     ("math.floor", m::floor),
     ("math.ceil", m::ceil),
     ("math.abs", m::abs),
@@ -77,6 +78,12 @@ pub fn lookup(name: &[u8]) -> Option<u16> {
     Some(i as u16)
 }
 
+/// the n-th builtin with a plain name (no dot): its name and id; these start in the global table
+pub fn plain(n: usize) -> Option<(&'static [u8], u16)> {
+    let (i, e) = TABLE.iter().enumerate().filter(|(_, e)| !e.0.contains('.')).nth(n)?;
+    Some((e.0.as_bytes(), i as u16))
+}
+
 /// the id of the builtin `prefix` + `name` (for SELF on strings: prefix "string.")
 pub fn find_method(prefix: &[u8], name: &[u8]) -> Option<u16> {
     let i = TABLE.iter().position(|e| {
@@ -104,7 +111,7 @@ fn b_type(cx: &mut Ctx) -> Result<(), Error> {
 }
 
 /// text of a value that is not a string; returns the length written into buf
-pub(crate) fn text_of(v: Value, buf: &mut [u8; num::NUM_BUF]) -> usize {
+pub fn text_of(v: Value, buf: &mut [u8; num::NUM_BUF]) -> usize {
     let (prefix, n): (&[u8], i32) = match v {
         Value::Nil => return copy(b"nil", buf),
         Value::Bool(true) => return copy(b"true", buf),
@@ -271,4 +278,17 @@ fn t_many(cx: &mut Ctx) -> Result<(), Error> {
         cx.ret(Value::Int(i))?;
     }
     Ok(())
+}
+
+fn b_require(cx: &mut Ctx) -> Result<(), Error> {
+    let mut name = [0u8; 64];
+    let n = match cx.bytes(cx.arg(0)) {
+        Some(b) if !b.is_empty() && b.len() < name.len() => {
+            name[..b.len()].copy_from_slice(b);
+            b.len()
+        }
+        _ => return Err(Error::Args),
+    };
+    let v = cx.require(&name[..n])?;
+    cx.ret(v)
 }

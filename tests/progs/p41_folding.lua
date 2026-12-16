@@ -1,0 +1,11 @@
+print(2 * 3, 2 + 3 * 4, 10 - 2 - 3, 2 ^ 10, 7 // 2, 7 % 3, 1 / 2, -3 + 5)
+print("a" .. "b", "a" .. 1 .. "b", 1 + 2 .. "x")
+print(not nil, not 1, not not 1, - -1, -(1 + 2), ~5, #"abc")
+print(1 << 3, 8 >> 1, 5 & 3, 5 | 3, 5 ~ 3, 0xff & 0x0f)
+print(3 - -3, 3 + -3, 2 * -1, 0 * -1, 0.0 * -1, 1 // 0.5)
+print(1 + 1.5, 2 * 1.5, 3 / 3, 2 ^ 2, 10 // 3.0, 10 % 3.0)
+print(math.pi * 2, math.huge - 1, -math.maxinteger, math.mininteger // 2)
+print(100 - 99.5, 1e3 + 1, 0x10 + 0x20, 1e0, 5 // 2 * 2 + 5 % 2)
+local x = 3
+print(x * 2 + 1, 1 + x * 2, (x + 1) * (x - 1), x ^ 2, -x ^ 2, 2 ^ -x)
+print(1 < 2, 1 > 2, "a" < "b", 1 == 1.0, 1 ~= 2, nil == nil, true and false, true or false)

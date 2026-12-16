@@ -1,0 +1,8 @@
+tab	here	nl\n	single 'quoted'	dq "x"
+ABAz	HI€	3	4
+ab	line1
+line2
+4	0	97	98	99
+true	true	true
+mixed "quotes"	mixed 'quotes'
+0	true	true	true	true	true
