@@ -37,8 +37,13 @@ a card can be read and changed; closed (bytecode only) cartridges are not the go
 - The card: an own FAT32 reader (read only first, no dependencies, about 3-5 KB, estimate).
 - Later modules: graphics, sound, pictures and audio files from the card. A full 320x240 frame
   in 16 bit colour needs 150 KB and the F411 has 128 KB of RAM: graphics will need a small
-  palette resolution (for example 128x128 in 16 colours, 8 KB) or drawing in stripes straight
-  to an SPI display. To decide when the display is chosen.
+  palette resolution or drawing in stripes. Decided with N: the display is on SPI with DMA, so
+  drawing goes in stripes: a Lua frame records its drawing commands into a list; the firmware
+  draws the list into a stripe buffer (for example 320x16 pixels, 10 KB) and DMA sends it to the
+  display while the next stripe is drawn into a second buffer (20 KB for both). The display
+  keeps the picture itself. SPI1 of the F411 runs at up to 50 MHz: a full 320x240 frame in 16
+  bit colour is 1.2 Mbit, so about 25-35 frames per second at most for a full redraw, about 50
+  for 240x240 (estimates, not measured). Which controller (ST7789, ILI9341 or another) is open.
 
 ## Steps
 
@@ -50,4 +55,4 @@ a card can be read and changed; closed (bytecode only) cartridges are not the go
 | 4 | On the BlackPill: own startup code (no cortex-m-rt), running from flash and from RAM; measurement of code size, RAM and speed | numbers in docs |
 | 5 | Cartridges: microSD over SPI, own FAT32 reader, the menu, hot removal | a card with two cartridges; pulling it does not hang the board |
 | 6 | Documentation and guide: what is in the subset, how to write cartridges | README.md, README.ru.md, docs in two languages agree |
-| later | Graphics, sound, pictures and audio files from the card | after the display is chosen |
+| later | Graphics (SPI display with DMA, stripes), sound, pictures and audio files from the card | a cartridge draws and plays from the card |
