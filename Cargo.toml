@@ -1,0 +1,28 @@
+[package]
+name = "lua32"
+version = "0.1.0"
+edition = "2021"
+description = "Lua32: a small machine for a subset of Lua on microcontrollers (no_std, no alloc, no dependencies); programs are compiled to bytecode on a pc"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/darkfrei/Lua32"
+
+# features
+#   std   the assembler (src/asm.rs) and helpers for tests and for the compiler on a pc.
+#         off (the default): no_std, no alloc, what runs on the chip
+[features]
+default = []
+std = []
+
+[dependencies]
+
+[dev-dependencies]
+
+# the build that is measured for the chip (docs/design.md): cargo build --profile size
+[profile.size]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+debug = false
+strip = true
