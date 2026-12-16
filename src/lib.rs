@@ -10,6 +10,7 @@ pub mod builtins;
 pub mod console;
 pub mod ctx;
 pub mod error;
+pub mod gfx;
 pub mod heap;
 pub mod image;
 pub mod lib_math;

@@ -506,3 +506,205 @@ fn settings_without_memory_or_with_a_big_file() {
     let (_, m) = read(&big);
     assert!(!m.is_empty());
 }
+
+// graphics: the live table gfx (docs/design.md, 13)
+
+/// the colour of a panel pixel in what the board holds
+fn px(con: &Con, x: usize, y: usize) -> u8 {
+    let b = con.board.fb[y * 120 + x / 2];
+    if x.is_multiple_of(2) {
+        b >> 4
+    } else {
+        b & 15
+    }
+}
+
+fn lit(con: &Con) -> Vec<(usize, usize)> {
+    (0..320).flat_map(|y| (0..240).map(move |x| (x, y))).filter(|&(x, y)| px(con, x, y) != 0).collect()
+}
+
+fn rotated(deg: u16) -> Settings {
+    Settings { rotation: deg, ..Settings::DEFAULT }
+}
+
+#[test]
+fn gfx_size_follows_the_rotation() {
+    let src = "print(gfx.width, gfx.height)";
+    for (deg, want) in [(0, "240\t320\n"), (90, "320\t240\n"), (180, "240\t320\n"), (270, "320\t240\n")] {
+        with_settings(rotated(deg), src, |con, _| assert_eq!(printed(con), want, "{}", deg));
+    }
+}
+
+#[test]
+fn a_cartridge_draws_over_several_ticks_and_the_board_gets_stripes() {
+    let src = "local x = 0\n\
+        function tick(dt)\n\
+          if x == 2 then x = x + 1 return end\n\
+          gfx.cls(0)\n\
+          gfx.pset(x, 20, 5)\n\
+          gfx.line(0, 100, 10, 100, 3)\n\
+          x = x + 1\n\
+        end";
+    with_cart(src, |con, cart| {
+        assert_eq!((con.board.stripes_sent, con.board.frame, con.board.draws), (0, 0, false), "nothing drawn at the start");
+        step(con, cart).unwrap();
+        assert_eq!(con.board.stripes_sent, 20, "a frame is 20 stripes");
+        assert_eq!((con.board.frame, con.board.draws), (1, true));
+        assert_eq!(px(con, 0, 20), 5);
+        assert_eq!(lit(con).len(), 1 + 11);
+        step(con, cart).unwrap();
+        assert_eq!((px(con, 0, 20), px(con, 1, 20)), (0, 5), "a new frame replaces the old one");
+        assert_eq!(con.board.frame, 2);
+        // no gfx call in this tick: the picture stays and nothing is sent
+        step(con, cart).unwrap();
+        assert_eq!((con.board.stripes_sent, con.board.frame), (40, 2));
+        assert_eq!(px(con, 1, 20), 5);
+        step(con, cart).unwrap();
+        assert_eq!((px(con, 1, 20), px(con, 3, 20), con.board.stripes_sent), (0, 5, 60));
+        assert_eq!(px(con, 10, 100), 3);
+    });
+}
+
+#[test]
+fn an_identical_frame_does_not_count_as_changed() {
+    let src = "function tick(dt) gfx.cls(2) gfx.pset(3, 3, 1) end";
+    with_cart(src, |con, cart| {
+        step(con, cart).unwrap();
+        step(con, cart).unwrap();
+        step(con, cart).unwrap();
+        assert_eq!(con.board.stripes_sent, 60, "the frames are drawn and sent");
+        assert_eq!(con.board.frame, 1, "but only the first one changed the picture");
+    });
+}
+
+#[test]
+fn drawing_in_init_shows_at_once() {
+    let src = "function init() gfx.cls(0) gfx.pset(4, 4, 9) end";
+    with_cart(src, |con, _| {
+        assert_eq!(con.board.stripes_sent, 20);
+        assert_eq!(px(con, 4, 4), 9);
+    });
+}
+
+#[test]
+fn gfx_calls_use_floats_floor_them_and_clip() {
+    let src = "function tick(dt)\n\
+        gfx.cls(0)\n\
+        gfx.pset(2.9, 3.9, 4.0)\n\
+        gfx.pset(-0.5, 0, 1)\n\
+        gfx.pset(-1, 0, 1)\n\
+        gfx.pset(240, 0, 1)\n\
+        gfx.pset(0, 320, 1)\n\
+        gfx.pset(1e30, 0, 1)\n\
+        gfx.pset(-1e30, 0, 1)\n\
+        gfx.line(-1000, 7, 1000, 7, 2)\n\
+        gfx.tri(-5000, 50, 5000, 50, 0, 6000, 3)\n\
+        gfx.tri(1, 1, 1, 1, 1, 1, 6)\n\
+        end";
+    with_cart(src, |con, cart| {
+        step(con, cart).unwrap();
+        assert_eq!(px(con, 2, 3), 4);
+        assert_eq!(px(con, 0, 7), 2);
+        assert_eq!(px(con, 239, 7), 2);
+        assert_eq!(px(con, 5, 60), 3, "inside the big triangle");
+        assert_eq!(px(con, 5, 49), 0);
+        assert_eq!(px(con, 1, 1), 0, "a degenerate triangle draws nothing");
+        assert_eq!(px(con, 0, 0), 0);
+    });
+}
+
+#[test]
+fn gfx_triangle_draws_the_exact_picture() {
+    let src = "function tick(dt) gfx.cls(0) gfx.tri(0, 0, 4, 0, 0, 4, 12) end";
+    with_cart(src, |con, cart| {
+        step(con, cart).unwrap();
+        assert_eq!(lit(con), vec![(0, 0), (1, 0), (2, 0), (3, 0), (0, 1), (1, 1), (2, 1), (0, 2), (1, 2), (0, 3)]);
+        assert_eq!(px(con, 3, 0), 12);
+    });
+}
+
+#[test]
+fn gfx_follows_the_rotation_setting() {
+    let src = "function tick(dt) gfx.cls(0) gfx.pset(3, 5, 7) gfx.pset(gfx.width - 1, gfx.height - 1, 8) end";
+    for (deg, a, b) in [(0, (3, 5), (239, 319)), (90, (234, 3), (0, 319)), (180, (236, 314), (0, 0)), (270, (5, 316), (239, 0))] {
+        with_settings(rotated(deg), src, |con, cart| {
+            step(con, cart).unwrap();
+            assert_eq!((px(con, a.0, a.1), px(con, b.0, b.1)), (7, 8), "rotation {}", deg);
+            assert_eq!(lit(con).len(), 2);
+        });
+    }
+}
+
+#[test]
+fn gfx_errors() {
+    for src in [
+        "gfx.pset(0, 0, 16)",
+        "gfx.pset(0, 0, -1)",
+        "gfx.pset(0, 0, 1.5)",
+        "gfx.pset(0, 0, 'red')",
+        "gfx.pset(0, 0)",
+        "gfx.pset(0, nil, 1)",
+        "gfx.pset(0/0, 0, 1)",
+        "gfx.cls(16)",
+        "gfx.line(0, 0, 1, 1)",
+        "gfx.tri(0, 0, 1, 1, 2, 2)",
+        "gfx.tri(0, 0, 1, 1, 2, 2, 99)",
+    ] {
+        let e = start_error(Settings::DEFAULT, src);
+        assert!(e.starts_with("main.lua:1: args"), "{} -> {}", src, e);
+    }
+    for src in ["gfx.foo(1)", "gfx.width = 5", "gfx.cls = 1", "local f = gfx.x"] {
+        let e = start_error(Settings::DEFAULT, src);
+        assert!(e.starts_with("main.lua:1: no_field"), "{} -> {}", src, e);
+    }
+    // a good call with a colour 0 and 15, and cls without a colour
+    with_cart("gfx.cls() gfx.pset(1, 1, 0) gfx.pset(2, 2, 15)", |con, _| assert_eq!(con.board.stripes_sent, 20));
+}
+
+#[test]
+fn gfx_full_gives_an_error_with_a_hint_and_cls_starts_again() {
+    let e = tick_error(Settings::DEFAULT, "function tick() for i = 0, 5000 do gfx.pset(i % 240, 7, 1) end end");
+    assert!(e.starts_with("main.lua:1: gfx_full: the display list is full"), "{}", e);
+    // a failed tick draws nothing
+    with_cart("local n = 0\nfunction tick() n = n + 1 if n == 2 then for i = 0, 5000 do gfx.pset(1, 1, 1) end else gfx.pset(1, 1, 1) end end", |con, cart| {
+        step(con, cart).unwrap();
+        let sent = con.board.stripes_sent;
+        assert!(step(con, cart).is_err());
+        assert_eq!(con.board.stripes_sent, sent);
+    });
+    // cls in the loop keeps the list small
+    with_cart("function tick() for i = 0, 5000 do gfx.cls(0) gfx.pset(1, 1, 1) end end", |con, cart| {
+        // 5000 * 4801 steps is too many: the budget says so first
+        let e = step(con, cart).unwrap_err();
+        assert!(e.contains("steps"), "{}", e);
+    });
+    let big = Settings { steps: 4_000_000, ..Settings::DEFAULT };
+    with_settings(big, "function tick() for i = 0, 500 do gfx.cls(0) gfx.pset(1, 1, 1) end end", |con, cart| step(con, cart).unwrap());
+}
+
+#[test]
+fn drawing_costs_steps_by_area() {
+    let small = Settings { steps: 3000, ..Settings::DEFAULT };
+    // a few points and short lines are cheap
+    with_settings(small, "function tick() gfx.cls(0) end", |con, cart| assert!(step(con, cart).unwrap_err().contains("steps")));
+    with_settings(small, "function tick() for i = 1, 100 do gfx.pset(i, i, 1) gfx.line(0, 0, 20, 5, 1) end end", |con, cart| step(con, cart).unwrap());
+    with_settings(small, "function tick() gfx.tri(0, 0, 100, 0, 0, 100, 1) end", |con, cart| step(con, cart).unwrap());
+    with_settings(small, "function tick() gfx.tri(0, 0, 239, 0, 0, 319, 1) gfx.tri(0, 0, 239, 0, 239, 319, 1) end", |con, cart| {
+        assert!(step(con, cart).unwrap_err().contains("steps"))
+    });
+    // a triangle far off the screen is cheap
+    with_settings(small, "function tick() for i = 1, 200 do gfx.tri(1000, 0, 2000, 0, 1000, 99, 1) end end", |con, cart| step(con, cart).unwrap());
+}
+
+#[test]
+fn text_and_pictures_live_together_and_reset_clears_the_list() {
+    with_cart("function tick() print('hi') gfx.cls(1) end", |con, cart| {
+        step(con, cart).unwrap();
+        assert_eq!(printed(con), "hi\n");
+        assert_eq!(px(con, 50, 50), 1);
+    });
+    let mut con = Console::model();
+    con.reset(Settings::DEFAULT);
+    con.board.reset_display();
+    assert!(!con.board.draws && con.board.fb.iter().all(|&b| b == 0));
+}

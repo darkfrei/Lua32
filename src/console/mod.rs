@@ -4,6 +4,7 @@
 // (pins, keys, encoder, clock, text output) is the small trait `Board`: the BlackPill implements
 // it with registers, the pc model (`pc.rs`, feature std) with memory. no_std, no alloc.
 
+pub mod draw;
 pub mod msg;
 pub mod pins;
 pub mod settings;
@@ -18,7 +19,9 @@ use crate::num::NUM_BUF;
 use crate::value::Value;
 use crate::vm::{Host, Vm};
 use crate::Ctx;
+use draw::{Draw, F_CLS, F_TRI};
 pub use msg::Msg;
+use crate::gfx::Rot;
 use pins::{is_free, Key, Use, KEYS, NKEYS, NPINS, PINS, STICK_X, STICK_Y};
 pub use settings::Settings;
 
@@ -77,6 +80,11 @@ pub trait Board {
     fn millis(&mut self) -> u32;
     /// text of `print`
     fn print(&mut self, text: &[u8]);
+    /// one finished stripe of the picture: rows y .. y + 15, 240 pixels per row, 4 bits per
+    /// pixel (`gfx::STRIPE_BYTES` bytes). the display shows it (DMA on the chip)
+    fn stripe(&mut self, y: u16, pixels: &[u8]);
+    /// all stripes of a frame have been sent
+    fn frame_end(&mut self) {}
     /// `require`: write the image of module `name` into `out` (the card, step 5)
     fn module(&mut self, _name: &[u8], _out: &mut [u8]) -> Result<usize, Error> {
         Err(Error::ModuleMissing)
@@ -93,7 +101,8 @@ const L_BTNP: u16 = 5;
 const L_STICK: u16 = 6;
 const L_ENC: u16 = 7;
 const L_TIME: u16 = 8;
-const LIVE: [&str; 9] = ["mode", "gpio", "adc", "pwm", "btn", "btnp", "stick", "enc", "time"];
+const L_GFX: u16 = 9;
+const LIVE: [&str; 10] = ["mode", "gpio", "adc", "pwm", "btn", "btnp", "stick", "enc", "time", "gfx"];
 
 const F_PRINT: u16 = 0;
 const F_TIME_MS: u16 = 1;
@@ -129,6 +138,7 @@ pub struct Console<B: Board> {
     enc_count: i32,
     enc_delta: i32,
     time0: u32,
+    draw: Draw,
 }
 
 impl<B: Board> Console<B> {
@@ -147,6 +157,7 @@ impl<B: Board> Console<B> {
             enc_count: 0,
             enc_delta: 0,
             time0: 0,
+            draw: Draw::new(),
         }
     }
 
@@ -161,6 +172,7 @@ impl<B: Board> Console<B> {
         self.stick = [0.0; 2];
         self.enc_count = 0;
         self.enc_delta = 0;
+        self.draw.clear();
     }
 
     /// the mode of a pin as the cartridge set it (`In` at the start)
@@ -237,16 +249,35 @@ impl<B: Board> Console<B> {
     /// start a cartridge: the main chunk runs, then `init()` when it exists
     pub fn init(&mut self, vm: &mut Vm) -> Result<(), Fault> {
         self.begin();
+        let r = self.run_init(vm);
+        self.finish_frame(r)
+    }
+
+    fn run_init(&mut self, vm: &mut Vm) -> Result<(), Fault> {
         vm.set_steps(self.settings.steps);
         vm.start(self)?;
         self.call_global(vm, b"init", &[])
+    }
+
+    /// draw what the tick recorded; a failed tick draws nothing
+    fn finish_frame(&mut self, r: Result<(), Fault>) -> Result<(), Fault> {
+        match r {
+            Ok(()) => self.draw.flush(&mut self.board),
+            Err(_) => self.draw.clear(),
+        }
+        r
+    }
+
+    fn rot(&self) -> Rot {
+        Rot::from_degrees(self.settings.rotation)
     }
 
     /// one tick: sample the input, call `tick(dt)` when it exists, with the step budget of the
     /// settings. a fault ends the cartridge (the caller decides what to show)
     pub fn tick(&mut self, vm: &mut Vm, dt: f32) -> Result<(), Fault> {
         self.sample();
-        self.call_global(vm, b"tick", &[Value::Float(dt)])
+        let r = self.call_global(vm, b"tick", &[Value::Float(dt)]);
+        self.finish_frame(r)
     }
 
     fn call_global(&mut self, vm: &mut Vm, name: &[u8], args: &[Value]) -> Result<(), Fault> {
@@ -434,6 +465,10 @@ impl<B: Board> Host for Console<B> {
                 let ms = self.board.millis().wrapping_sub(self.time0);
                 cx.ret(Value::Int(ms as i32))
             }
+            F_CLS..=F_TRI => {
+                let rot = self.rot();
+                self.draw.call(id, cx, rot)
+            }
             _ => Err(Error::Call),
         }
     }
@@ -458,6 +493,7 @@ impl<B: Board> Host for Console<B> {
             }
             L_STICK | L_ENC => self.get_stick_enc(id, cx.bytes(key).ok_or(Error::NoField)?),
             L_TIME if cx.bytes(key) == Some(b"ms") => Ok(Value::Builtin(0x8000 | F_TIME_MS)),
+            L_GFX => Draw::get(self.rot(), cx.bytes(key).ok_or(Error::NoField)?),
             _ => Err(Error::NoField),
         }
     }

@@ -34,6 +34,7 @@ pub enum Error {
     PinMode,
     PinBusy,
     NoField,
+    GfxFull,
 }
 
 impl Error {
@@ -70,7 +71,8 @@ impl Error {
             Error::ModuleLimit => ("module_limit", "require: too many modules, or no room for one"),
             Error::PinMode => ("pin_mode", "the pin is not in a mode that allows this"),
             Error::PinBusy => ("pin_busy", "the firmware uses this pin (display, card, keys, usb)"),
-            Error::NoField => ("no_field", "no such field, or it can not be written")
+            Error::NoField => ("no_field", "no such field, or it can not be written"),
+            Error::GfxFull => ("gfx_full", "the display list is full: draw less in one tick (gfx.cls starts it again)")
         }
     }
 

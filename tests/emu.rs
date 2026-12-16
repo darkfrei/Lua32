@@ -101,7 +101,7 @@ fn state_text_format() {
     // every line starts with a known tag
     for l in s.lines() {
         let tag = l.split(' ').next().unwrap_or("");
-        assert!(["status", "msg", "cart", "tick", "card", "led", "keys", "stick", "enc", "rate", "adc", "pin", "t", "e"].contains(&tag), "{}", l);
+        assert!(["status", "msg", "cart", "tick", "card", "led", "keys", "stick", "enc", "rate", "frame", "draws", "rot", "pal", "adc", "pin", "t", "e"].contains(&tag), "{}", l);
     }
 }
 
@@ -195,6 +195,17 @@ impl Tool {
         s.read_to_string(&mut out).unwrap();
         let (h, b) = out.split_once("\r\n\r\n").unwrap();
         (h.to_string(), b.to_string())
+    }
+
+    /// the body of a response as bytes (binary pictures)
+    fn bytes(&self, head: &str) -> (String, Vec<u8>) {
+        let mut s = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        s.write_all(format!("{}\r\nHost: 127.0.0.1:{}\r\n\r\n", head, self.port).as_bytes()).unwrap();
+        let mut out = Vec::new();
+        s.read_to_end(&mut out).unwrap();
+        let at = out.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        (String::from_utf8_lossy(&out[..at]).to_string(), out[at + 4..].to_vec())
     }
 
     fn state(&self) -> String {
@@ -326,4 +337,82 @@ fn the_demo_cartridge_of_the_repo_runs() {
     tool.input("key up 1\nenc -2");
     let s = tool.wait("demo reacts", |s| s.contains("\nt up pressed 1\n") && s.contains("\nt encoder -2 (-2)\n"));
     assert!(s.contains("\nt up pressed 1\n"), "{}", s);
+}
+
+// graphics in the emulator
+
+fn num(s: &str, tag: &str) -> u32 {
+    line_of(s, tag).and_then(|t| t.parse().ok()).unwrap()
+}
+
+#[test]
+fn state_and_frame_endpoints_without_a_drawing_cartridge() {
+    let mut app = App::new("demo");
+    let s = get(&mut app, "/state").1;
+    assert_eq!(line_of(&s, "frame"), Some("0"));
+    assert_eq!(line_of(&s, "draws"), Some("0"));
+    assert_eq!(line_of(&s, "rot"), Some("0"));
+    let pal = line_of(&s, "pal").unwrap();
+    assert_eq!(pal.split(' ').count(), 16);
+    assert!(pal.starts_with("0A0C14 F4F1E8 "), "{}", pal);
+    let r = handle(&mut app, &req("GET", "/frame", Some("127.0.0.1:8032"), ""));
+    assert_eq!((r.status, r.ctype, r.body.len()), (200, "application/octet-stream", 38400));
+    assert!(r.body.iter().all(|&b| b == 0));
+    assert_eq!(handle(&mut app, &req("POST", "/frame", None, "")).status, 405);
+    assert_eq!(handle(&mut app, &req("GET", "/frame", Some("evil.example.com"), "")).status, 403);
+}
+
+#[test]
+fn the_page_has_the_picture_code() {
+    let mut app = App::new("demo");
+    let page = get(&mut app, "/").1;
+    for needle in ["fetch('/frame')", "'frame'", "'draws'", "'pal'", "putImageData", "image-rendering: pixelated", "id=\"con\""] {
+        assert!(page.contains(needle), "{}", needle);
+    }
+}
+
+#[test]
+fn headless_drawing_cartridge_sends_the_frame_only_when_it_changed() {
+    let main = "local x = 10\nfunction init() print('draw') end\nfunction tick(dt)\n  if btnp.a then x = x + 1 end\n  gfx.cls(2)\n  gfx.pset(x, 10, 5)\nend\n";
+    let (_g, dir) = card("gfx", Some("return { rate = 100 }"), main);
+    let tool = Tool::start(&dir);
+    let s = tool.wait("drawing", |s| ticks(s) >= 5 && line_of(s, "draws") == Some("1"));
+    assert_eq!(num(&s, "frame"), 1, "{}", s);
+    assert!(s.contains("\nt draw\n"), "the text console is still there");
+    let (h, body) = tool.bytes("GET /frame HTTP/1.1");
+    assert!(h.starts_with("HTTP/1.1 200 OK") && h.contains("Content-Length: 38400"), "{}", h);
+    assert_eq!(body.len(), 38400);
+    assert_eq!(body[10 * 120 + 5], 0x52, "x = 10 is the high nibble of byte 5");
+    assert_eq!(body[0], 0x22);
+    assert_eq!(body[10 * 120 + 6], 0x22);
+    // the cartridge keeps drawing the same picture: the counter stays
+    let t = ticks(&s);
+    tool.wait("more ticks", |s| ticks(s) >= t + 10);
+    assert_eq!(num(&tool.state(), "frame"), 1);
+    // a key press changes the picture: the counter goes up and the pixel moves
+    tool.input("key a 1");
+    tool.wait("changed", |s| num(s, "frame") == 2);
+    let (_, body) = tool.bytes("GET /frame HTTP/1.1");
+    assert_eq!(body[10 * 120 + 5], 0x25, "x = 11 is the low nibble of byte 5");
+    // the Menu key starts again: the picture and its counter restart, then draw again
+    tool.input("key a 0\nkey menu 1\nkey menu 0");
+    let s = tool.wait("restarted", |s| num(s, "frame") > 2 && line_of(s, "draws") == Some("1") && ticks(s) >= 1);
+    let (_, body) = tool.bytes("GET /frame HTTP/1.1");
+    assert_eq!(body[10 * 120 + 5], 0x52, "{}", s);
+}
+
+#[test]
+fn headless_text_only_cartridge_never_draws_and_rotation_is_reported() {
+    let (_g, dir) = card("nogfx", Some("return { rotation = 90 }"), "function tick() end");
+    let tool = Tool::start(&dir);
+    let s = tool.wait("running", |s| ticks(s) >= 3);
+    assert_eq!((line_of(&s, "draws"), line_of(&s, "frame"), line_of(&s, "rot")), (Some("0"), Some("0"), Some("90")));
+    drop(tool);
+    // the example cartridge of the repo draws
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("card/shapes");
+    let tool = Tool::start(&dir);
+    let s = tool.wait("shapes", |s| ticks(s) >= 5 && line_of(s, "draws") == Some("1"));
+    assert!(num(&s, "frame") >= 2, "the triangle turns");
+    let (_, body) = tool.bytes("GET /frame HTTP/1.1");
+    assert!(body.iter().any(|&b| b != 0));
 }

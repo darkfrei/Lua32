@@ -126,6 +126,7 @@ fn session(app: &mut App, listener: &TcpListener, dir: &Path, stop: &AtomicBool,
     app.con.reset(settings);
     app.con.board.reset_pins();
     app.con.board.screen.clear();
+    app.con.board.reset_display();
     app.con.board.printed.clear();
     app.con.board.dir = Some(dir.to_path_buf());
     app.stopped = None;

@@ -3,6 +3,8 @@
 //
 // routes: GET /      the page
 //         GET /state the state of the console as lines of text (`state_text`)
+//         GET /frame the picture: 240 x 320 pixels, 4 bits per pixel, 38400 bytes (binary,
+//                    120 bytes per row, even x in the high nibble)
 //         POST /input input lines, one per line (`apply_input`)
 //
 // state lines (first word, then the rest):
@@ -11,6 +13,9 @@
 //   led on|off                  keys <names of the keys that are down>
 //   stick <x> <y>               what Lua sees, with the dead zone
 //   enc <count> <delta>         rate <ticks per second>
+//   frame <n>                   counts frames that changed the picture; fetch GET /frame then
+//   draws 0|1                   the cartridge has drawn (show the picture, not the text)
+//   rot <degrees>               rotation of settings.lua; pal <16 colours as RRGGBB>
 //   adc <PIN> <raw>             one line per readable ADC pin
 //   pin <PIN> <mode> <level> <duty> <note>    one line per free pin
 //   t <text> | e <text>         the rows of the text console, e marks an error
@@ -129,12 +134,13 @@ pub fn handle(app: &mut App, req: &Request) -> Response {
     }
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/") | ("GET", "/index.html") => Response::text(200, "text/html; charset=utf-8", PAGE),
+        ("GET", "/frame") => Response { status: 200, ctype: "application/octet-stream", body: app.con.board.fb.clone() },
         ("GET", "/state") => Response::text(200, "text/plain; charset=utf-8", &state_text(app)),
         ("POST", "/input") => {
             let n = apply_input(app, &String::from_utf8_lossy(&req.body));
             Response::text(200, "text/plain", &format!("{}\n", n))
         }
-        (_, "/") | (_, "/state") | (_, "/input") => Response::text(405, "text/plain", "method not allowed"),
+        (_, "/") | (_, "/state") | (_, "/frame") | (_, "/input") => Response::text(405, "text/plain", "method not allowed"),
         _ => Response::text(404, "text/plain", "not found"),
     }
 }
@@ -182,6 +188,11 @@ pub fn state_text(app: &App) -> String {
     let (count, delta) = con.enc();
     let _ = writeln!(s, "enc {} {}", count, delta);
     let _ = writeln!(s, "rate {}", con.settings.rate);
+    let _ = writeln!(s, "frame {}", b.frame);
+    let _ = writeln!(s, "draws {}", b.draws as u8);
+    let _ = writeln!(s, "rot {}", con.settings.rotation);
+    let pal: Vec<String> = crate::gfx::PALETTE.iter().map(|c| format!("{:06X}", c)).collect();
+    let _ = writeln!(s, "pal {}", pal.join(" "));
     for (i, p) in PINS.iter().enumerate() {
         if p.adc && (p.usage == Use::Axis || con.is_free(i)) {
             let _ = writeln!(s, "adc {} {}", p.name, b.adc[i]);

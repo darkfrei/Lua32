@@ -9,7 +9,7 @@ pub const PAGE: &str = r##"<!DOCTYPE html>
 <style>
   body { background: #1b1d22; color: #d8d8d8; font: 14px sans-serif; margin: 12px; user-select: none; }
   #wrap { display: flex; gap: 20px; align-items: flex-start; flex-wrap: wrap; }
-  canvas { background: #000; width: 480px; height: 640px; image-rendering: pixelated; border: 6px solid #333; border-radius: 6px; }
+  canvas { background: #000; image-rendering: pixelated; border: 6px solid #333; border-radius: 6px; }
   .panel { background: #262930; border-radius: 8px; padding: 10px; margin-bottom: 10px; }
   .panel h3 { margin: 0 0 6px 0; font-size: 12px; text-transform: uppercase; color: #8a8f9a; }
   .keys { display: grid; grid-template-columns: repeat(3, 44px); grid-auto-rows: 36px; gap: 4px; }
@@ -27,6 +27,8 @@ pub const PAGE: &str = r##"<!DOCTYPE html>
   td.lvl { cursor: pointer; font-weight: bold; }
   button { background: #3a3f4a; color: #ddd; border: 1px solid #555; border-radius: 6px; padding: 6px 10px; cursor: pointer; }
   input[type=range] { width: 180px; vertical-align: middle; }
+  #con { font: 11px monospace; white-space: pre; background: #111; color: #d0d0d0; padding: 4px 6px; margin-top: 6px; max-width: 470px; overflow: hidden; border-radius: 4px; }
+  #con .err { color: #ff6060; }
   .small { color: #8a8f9a; font-size: 11px; }
 </style>
 </head>
@@ -35,6 +37,7 @@ pub const PAGE: &str = r##"<!DOCTYPE html>
   <div>
     <canvas id="screen" width="240" height="320"></canvas>
     <div class="small" id="status">connecting...</div>
+    <div id="con" style="display:none"></div>
   </div>
   <div>
     <div class="panel"><h3>Keys</h3>
@@ -123,15 +126,57 @@ enc.onpointerup = enc.onpointercancel = () => key('enc', false);
 $('card').onclick = () => send(['card ' + (cardIn ? 0 : 1)]);
 let cardIn = true;
 
-// the display: 40 columns, 32 rows, 6x10 pixels per character
-const ctx = $('screen').getContext('2d');
+// the display: the picture of the cartridge when it draws (frames of 4 bit pixels, fetched
+// only when the frame counter changes), else the text console: 40 columns, 32 rows, 6x10 pixels
+const cv = $('screen'), ctx = cv.getContext('2d');
+let pal = [], rot = 0, shownFrame = -1, mode = '';
+function setSize(w, h, m) {
+  if (mode === m && cv.width === w) return;
+  cv.width = w; cv.height = h; cv.style.width = (w * 2) + 'px'; cv.style.height = (h * 2) + 'px'; mode = m; shownFrame = -1;
+}
 function draw(rows) {
+  setSize(240, 320, 'text');
   ctx.fillStyle = '#000'; ctx.fillRect(0, 0, 240, 320);
   ctx.font = '10px monospace'; ctx.textBaseline = 'alphabetic';
   rows.forEach((r, i) => {
     ctx.fillStyle = r.err ? '#ff6060' : '#d0d0d0';
     for (let c = 0; c < r.text.length; c++) ctx.fillText(r.text[c], c * 6, i * 10 + 8);
   });
+}
+function showText(rows) {
+  const box = $('con'); box.textContent = '';
+  for (const r of rows) {
+    const d = document.createElement('div'); d.textContent = r.text.length ? r.text : ' ';
+    if (r.err) d.className = 'err';
+    box.appendChild(d);
+  }
+}
+// panel pixel (px, py) to the point of the picture the cartridge sees
+function unrotate(px, py) {
+  switch (rot) {
+    case 90: return [py, 239 - px];
+    case 180: return [239 - px, 319 - py];
+    case 270: return [319 - py, px];
+    default: return [px, py];
+  }
+}
+function paint(buf) {
+  const lw = (rot === 90 || rot === 270) ? 320 : 240, lh = (rot === 90 || rot === 270) ? 240 : 320;
+  setSize(lw, lh, 'pic');
+  const img = ctx.createImageData(lw, lh), d = img.data;
+  const rgb = pal.map(h => [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)]);
+  for (let py = 0; py < 320; py++) for (let px = 0; px < 240; px++) {
+    const b = buf[py * 120 + (px >> 1)], c = rgb[(px & 1) ? (b & 15) : (b >> 4)] || [0, 0, 0];
+    const [x, y] = unrotate(px, py), o = (y * lw + x) * 4;
+    d[o] = c[0]; d[o + 1] = c[1]; d[o + 2] = c[2]; d[o + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+}
+let fetching = false;
+function fetchFrame(n) {
+  if (fetching) return; fetching = true;
+  fetch('/frame').then(r => r.arrayBuffer()).then(b => { paint(new Uint8Array(b)); shownFrame = n; })
+    .catch(() => {}).finally(() => { fetching = false; });
 }
 
 const adcEls = {};
@@ -170,7 +215,7 @@ function showPins(list) {
 
 function render(text) {
   const rows = [], adc = [], pins = [];
-  let status = '', msg = [], tick = '', keys = [];
+  let status = '', msg = [], tick = '', keys = [], frame = 0, draws = false;
   for (const line of text.split('\n')) {
     const sp = line.indexOf(' ');
     const tag = sp < 0 ? line : line.slice(0, sp), rest = sp < 0 ? '' : line.slice(sp + 1);
@@ -178,6 +223,10 @@ function render(text) {
     else if (tag === 'status') status = rest;
     else if (tag === 'msg') msg.push(rest);
     else if (tag === 'tick') tick = rest;
+    else if (tag === 'frame') frame = +rest;
+    else if (tag === 'draws') draws = rest === '1';
+    else if (tag === 'rot') rot = +rest;
+    else if (tag === 'pal') pal = rest.split(' ');
     else if (tag === 'keys') keys = rest ? rest.split(' ') : [];
     else if (tag === 'led') $('led').className = rest === 'on' ? 'on' : '';
     else if (tag === 'card') { cardIn = rest === 'in'; $('card').textContent = cardIn ? 'pull the card' : 'insert the card'; $('cardinfo').textContent = cardIn ? 'card in' : 'card out'; }
@@ -188,7 +237,11 @@ function render(text) {
   for (const k in keyEls) keyEls[k].className = 'k' + (keys.includes(k) ? ' on' : '');
   enc.className = keys.includes('enc') ? 'on' : '';
   $('status').textContent = status + ' | tick ' + tick;
-  draw(rows); showAdc(adc); showPins(pins);
+  if (draws) {
+    $('con').style.display = 'block'; showText(rows);
+    if (frame !== shownFrame || mode !== 'pic') fetchFrame(frame);
+  } else { $('con').style.display = 'none'; draw(rows); }
+  showAdc(adc); showPins(pins);
 }
 
 let busy = false;

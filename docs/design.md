@@ -411,7 +411,7 @@ with `table_new` must go to `ret` (or into a live table) before the next allocat
 `Error` is a small enum; `code()` gives a short name, `hint()` one line of advice. Codes:
 `bad_image bad_code unknown_native steps depth stack heap_full bad_ref arith compare concat index
 call table_index_nil table_index_nan div_zero mod_zero bitwise str_too_long args user
-for_init for_limit for_step for_step_zero module_missing module_cycle module_load module_limit pin_mode pin_busy no_field`.
+for_init for_limit for_step for_step_zero module_missing module_cycle module_load module_limit pin_mode pin_busy no_field gfx_full`.
 `error(v)` gives `user`; `error_value()` gives v. A fault reports the function and pc where it
 happened; `line_of` turns them into a source line when the image has lines.
 
@@ -553,7 +553,7 @@ Machine side (always built, no feature):
   as a wrong argument (`args`). Reads and writes happen at once, one host call each.
 - Added: `Vm::global(host, name)` (a global variable by name), `Vm::field(table, name)` (a field
   of a table value), `Vm::set_steps(n)` (the budget of the next `start` / `call`).
-- Errors added to section 9: `pin_mode` (the pin is not in a mode that allows this), `pin_busy`
+- Errors added to section 9 (`gfx_full` came with graphics, section 13): `pin_mode` (the pin is not in a mode that allows this), `pin_busy`
   (the firmware uses the pin), `no_field` (no such field, or it can not be written).
 
 The console (`src/console`, no_std, no alloc, no unsafe; the same code runs on the chip later):
@@ -645,3 +645,102 @@ The emulator (`src/emu`, feature std, no dependencies): `lua32 emu <cartridge fo
   in step 5); inserting it starts the cartridge again, `settings.lua` is read again.
 - `emu.bat` takes a folder dropped on it. `card/demo/main.lua` and `card/settings.lua` are the
   example card (`emu.bat card\demo`).
+
+## 13. Graphics (decided with N: points, lines, filled triangles)
+
+- Lua: `gfx.cls(c)`, `gfx.pset(x, y, c)`, `gfx.line(x0, y0, x1, y1, c)`,
+  `gfx.tri(x0, y0, x1, y1, x2, y2, c)` (filled), `gfx.width`, `gfx.height` (240, 320; rotation
+  from settings.lua swaps them). Coordinates are numbers (floats are floored), colours are
+  0..15 of a palette (an own palette of 16 colours, not copied from another console). Drawing
+  outside the screen is clipped, never an error. A wrong colour gives `args`.
+- Model: the calls of one tick are recorded in a display list (a fixed buffer given by the
+  host; too many commands give `gfx_full`). At the end of the tick the list is drawn in stripes
+  (240 x 16 pixels, 4 bits per pixel) and each stripe goes to the display (DMA on the chip,
+  the page in the emulator). Without any gfx call in a tick the screen keeps its picture.
+  One renderer (no_std, no alloc, no float trouble: integer edges, the same pixels on PC and
+  chip) is shared by the emulator and the firmware.
+- Rules of the pixels (so tests can compare exact pictures): `line` is Bresenham with both ends
+  drawn; `tri` fills the pixels whose centre lies inside the triangle (top-left fill rule, no
+  pixel drawn twice between two triangles that share an edge), degenerate triangles draw
+  nothing; then later commands draw over earlier ones.
+- `print` keeps going to the text console; the emulator shows the console under the display
+  once a cartridge draws.
+
+### As built (graphics step)
+
+- Code: `src/gfx.rs` (display list `List`, rotation `Rot`, constants), `src/gfx/raster.rs` (one
+  stripe from the list), `src/gfx/palette.rs` (palette, `expand_rgb565`), `src/console/draw.rs`
+  (the live table `gfx`, `flush`). The renderer has no `unsafe`, no `alloc`, no `core::fmt`, no
+  float, no indexing that can panic (damaged lists are tested with random bytes).
+- Lua as built: `gfx.cls([c])` (c defaults to 0), `gfx.pset(x, y, c)`, `gfx.line(x0, y0, x1, y1, c)`,
+  `gfx.tri(x0, y0, x1, y1, x2, y2, c)`, read only `gfx.width`, `gfx.height`. They are fields of a
+  live table that give a host function (like `time.ms`); `gfx:cls()` is not supported. Numbers
+  are integers or floats (floored; nan gives `args`); a colour is an integer 0..15 or a float
+  with an integer value; anything else gives `args`. A missing argument gives `args` (only the
+  colour of `cls` is optional). Unknown field, or writing a field: `no_field`.
+- Pixel rules: a pixel (x, y) has its centre at the integer point (x, y), and the vertices are
+  integer points too, so a triangle and the lines between its vertices fit together. `tri`
+  takes the pixels whose centre is inside; on an edge a pixel is inside only on a top or a left
+  edge (after the winding is made the same; an edge is top when it is horizontal with the
+  triangle below it, left when it is on the left of the triangle). So `tri(0,0, 4,0, 0,4)` gives
+  4+3+2+1 pixels, and the diagonal belongs to the other triangle of the square. Exact edge
+  functions in i64, no division. `line` is Bresenham from the first point to the second, both
+  ends drawn; the other direction may take other pixels at ties.
+- A frame is drawn from scratch: every tick that makes any gfx call replaces the whole picture
+  (the list is rendered into stripes that start as colour 0); start with `gfx.cls`. A tick without
+  gfx calls sends nothing. `cls` throws away the commands before it, so a loop of
+  `cls` + drawing never fills the list. A tick that fails (a fault, `gfx_full`) draws nothing; a
+  frame drawn in `init()` is shown at once.
+- Display list: bytes, one command = 1 byte (operation and colour) + i16 coordinates: cls 1,
+  pset 5, line 9, tri 13 bytes. Console list: 8192 bytes (`draw::LIST_BYTES`), about 630
+  triangles or 910 lines; more gives `gfx_full` ("the display list is full: draw less in one
+  tick"). Recording drops what is surely invisible (a point outside, a line or triangle whose
+  box misses the screen, a degenerate triangle); the call still counts as a gfx call.
+- Coordinates are clamped to -30000..30000 before they are rotated and stored as i16. Beyond that
+  a shape is distorted (a line gets another slope); everything inside is exact. A line that
+  starts far outside costs time (one loop step per pixel of the line, per stripe it touches, at
+  most about 60000 steps per stripe); this is paid by the stripe renderer, not charged in steps.
+- Steps (the budget of `settings.steps`, one step is about one machine instruction): a call
+  costs 1 + the clipped area / 16 for `cls` (4801, a full frame) and `tri` (the clipped box of the
+  triangle), 1 + longest clipped side / 4 for `line`, 1 for `pset` and for everything outside.
+  With the default 200000 steps a tick can fill about 40 screens.
+- Rotation is applied when a command is recorded (`Rot::map`, a turn of the integer lattice, no
+  mirror): 0 is as it is, 90 turns the picture clockwise (logical (x, y) -> panel (239 - y, x)),
+  180 and 270 likewise; with 90 and 270 `gfx.width` is 320 and `gfx.height` 240. The renderer
+  and the stripes always see the panel as 240 x 320. The emulator turns the picture back when it
+  shows it, so the page shows what a person holding the console would see.
+- Stripes: 240 x 16 pixels, 120 bytes per row, 1920 bytes per stripe, 20 stripes per frame; pixel
+  x is in byte x / 2, the even x in the high nibble. `Board::stripe(y, pixels)` gets every
+  stripe of a frame in order y = 0, 16 ... 304, then `Board::frame_end()` (a default method that
+  does nothing). `gfx::expand_rgb565(pixels, out)` makes the bytes for the panel (high byte
+  first, 7680 bytes per stripe); the chip calls it in its `stripe`.
+- Palette (indexes 0..15, our own values; 0 is the colour of a fresh frame):
+
+| i | name | RGB | | i | name | RGB |
+|---|---|---|---|---|---|---|
+| 0 | ink (black) | 0A0C14 | | 8 | forest (dark green) | 1F7A3E |
+| 1 | paper (white) | F4F1E8 | | 9 | blue | 2C4FC8 |
+| 2 | slate (dark grey) | 3B3F4C | | 10 | sky (light blue) | 5CC8F0 |
+| 3 | fog (light grey) | A5A9B4 | | 11 | purple | 7E3FB8 |
+| 4 | red | E03C3C | | 12 | pink | F28CB8 |
+| 5 | orange | F08A24 | | 13 | brown | 8A5230 |
+| 6 | yellow | F6D54A | | 14 | sand | D9B27C |
+| 7 | green | 7BD24B | | 15 | wine (dark red) | 7A1F2E |
+
+- PC model (`ModelBoard`): keeps the picture in `fb` (38400 bytes), counts `frame` (a frame counts
+  only when a stripe differs from what the board held; the first frame of a run always counts),
+  `draws` (a frame was drawn since the cartridge started) and `stripes_sent`.
+- Emulator: `GET /frame` gives the picture as binary, 240 x 320 at 4 bits per pixel, 38400 bytes
+  (not hex or base64: half the size of hex). `/state` has the lines `frame <n>`, `draws 0|1`,
+  `rot <degrees>` and `pal <16 x RRGGBB>`. The page fetches `/frame` only when `frame` changed
+  (at most 50 times a second, 38 KB each, local), paints it into a canvas (turned back by `rot`,
+  scaled 2x, crisp pixels, the colours from `pal`) and shows the text console under it as HTML
+  text once `draws` is 1; before that the text console fills the canvas as before.
+  `card/shapes` is the example (a turning triangle, lines, points).
+- Size, measured as in section 12 (minimal firmware `fw_con`, thumbv7em-none-eabihf, opt-level z,
+  lto, panic abort): the machine alone does not change (38322 + 1412); the console with graphics
+  is `.text` 46286 + `.rodata` 4640 (before graphics 42578 + 4472), so graphics are +3708 bytes of
+  code and +168 of constants, of which `expand_rgb565` and the palette table are about 150. The
+  firmware also needs RAM: the display list 8192 bytes inside `Console`, one stripe buffer of 1920
+  bytes on the stack during `flush`, and for the panel an RGB565 stripe of 7680 bytes (twice
+  for double buffering with DMA, 15360), which the firmware owns, not the console.

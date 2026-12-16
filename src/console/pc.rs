@@ -7,6 +7,7 @@ use super::text::TextScreen;
 use super::{fault_msg, Board, Console, PinMode, Settings};
 use crate::compile::compile;
 use crate::error::Error;
+use crate::gfx::{STRIPES, STRIPE_BYTES, STRIPE_H};
 use crate::value::Value;
 use crate::vm::{Frame, Limits, Mem, Vm};
 use std::path::PathBuf;
@@ -34,6 +35,15 @@ pub struct ModelBoard {
     pub card: bool,
     /// the last translation error of a required file, ready to show
     pub module_error: Option<String>,
+    /// the picture as the display holds it: 240 x 320, 4 bits per pixel (38400 bytes)
+    pub fb: Vec<u8>,
+    /// counts frames that changed the picture (the first frame always counts)
+    pub frame: u32,
+    /// a frame was drawn since the start of the cartridge
+    pub draws: bool,
+    /// stripes received since the start of the board (tests)
+    pub stripes_sent: u32,
+    fb_changed: bool,
 }
 
 impl Default for ModelBoard {
@@ -62,6 +72,11 @@ impl ModelBoard {
             dir: None,
             card: true,
             module_error: None,
+            fb: vec![0; STRIPES * STRIPE_BYTES],
+            frame: 0,
+            draws: false,
+            stripes_sent: 0,
+            fb_changed: false,
         }
     }
 
@@ -72,6 +87,14 @@ impl ModelBoard {
         self.duty = [0.0; NPINS];
         self.pwm_hz = 1000;
         self.module_error = None;
+    }
+
+    /// the display is blank again and the cartridge has not drawn (a cartridge starts again);
+    /// the frame counter keeps counting up (the first frame of the new run is a new frame)
+    pub fn reset_display(&mut self) {
+        self.fb.fill(0);
+        self.draws = false;
+        self.fb_changed = false;
     }
 
     pub fn set_key(&mut self, k: Key, down: bool) {
@@ -147,6 +170,25 @@ impl Board for ModelBoard {
     fn print(&mut self, text: &[u8]) {
         self.printed.extend_from_slice(text);
         self.screen.write(text);
+    }
+
+    fn stripe(&mut self, y: u16, pixels: &[u8]) {
+        self.stripes_sent += 1;
+        let at = y as usize / STRIPE_H * STRIPE_BYTES;
+        if let Some(dst) = self.fb.get_mut(at..at + STRIPE_BYTES) {
+            if dst != pixels && pixels.len() == STRIPE_BYTES {
+                dst.copy_from_slice(pixels);
+                self.fb_changed = true;
+            }
+        }
+    }
+
+    fn frame_end(&mut self) {
+        if self.fb_changed || !self.draws {
+            self.frame = self.frame.wrapping_add(1);
+        }
+        self.fb_changed = false;
+        self.draws = true;
     }
 
     fn module(&mut self, name: &[u8], out: &mut [u8]) -> Result<usize, Error> {

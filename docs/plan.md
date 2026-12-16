@@ -139,4 +139,5 @@ register.
 | 4 | On the BlackPill: own startup code (no cortex-m-rt), real pins (LED PC13, a button, a potentiometer on ADC, PWM), running from flash and from RAM; measurement of code size, RAM and speed | numbers in docs; the LED blinks from Lua |
 | 5 | Cartridges: microSD over SPI, own FAT32 reader, the menu, hot removal | a card with two cartridges; pulling it does not hang the board |
 | 6 | Documentation and guide: what is in the subset, how to write cartridges | README.md, README.ru.md, docs in two languages agree |
-| later | Graphics (SPI display with DMA, stripes), sound, pictures and audio files from the card | a cartridge draws and plays from the card |
+| 3b | Graphics: points, lines, filled triangles, 16 colours, rotation; one renderer for PC and chip (`src/gfx`), the display in the emulator, `card/shapes`: **done** (the SPI display with DMA comes with step 4) | exact pixel tests; docs/design.md, 13 |
+| later | Sound, pictures and audio files from the card | a cartridge draws and plays from the card |
