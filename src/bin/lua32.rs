@@ -1,5 +1,6 @@
 // the tool for the pc: `lua32 compile file.lua` writes file.l32 next to it;
-// `lua32 run file.lua [more args]` translates and runs it. errors look like `file:line: code: hint`.
+// `lua32 run file.lua [more args]` translates and runs it; `lua32 emu <folder>` runs a cartridge
+// of the console in the browser (src/emu). errors look like `file:line: code: hint`.
 use lua32::host_std::run_source;
 use lua32::{compile, SyntaxError};
 use std::path::Path;
@@ -47,11 +48,18 @@ fn do_run(path: &str) {
     }
 }
 
+fn do_emu(path: &str) {
+    if let Err(e) = lua32::emu::run(Path::new(path)) {
+        fail(&e);
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     match (args.get(1).map(|s| s.as_str()), args.get(2)) {
         (Some("compile"), Some(f)) => do_compile(f),
         (Some("run"), Some(f)) => do_run(f),
-        _ => fail("usage: lua32 compile file.lua | lua32 run file.lua [args]"),
+        (Some("emu"), Some(f)) => do_emu(f),
+        _ => fail("usage: lua32 compile file.lua | lua32 run file.lua [args] | lua32 emu <cartridge folder>"),
     }
 }

@@ -31,6 +31,9 @@ pub enum Error {
     ModuleCycle,
     ModuleLoad,
     ModuleLimit,
+    PinMode,
+    PinBusy,
+    NoField,
 }
 
 impl Error {
@@ -64,7 +67,10 @@ impl Error {
             Error::ModuleMissing => ("module_missing", "require: no such module; error_value is its name"),
             Error::ModuleCycle => ("module_cycle", "require: the module is still loading (a cycle)"),
             Error::ModuleLoad => ("module_load", "require: the module could not be translated or loaded"),
-            Error::ModuleLimit => ("module_limit", "require: too many modules, or no room for one")
+            Error::ModuleLimit => ("module_limit", "require: too many modules, or no room for one"),
+            Error::PinMode => ("pin_mode", "the pin is not in a mode that allows this"),
+            Error::PinBusy => ("pin_busy", "the firmware uses this pin (display, card, keys, usb)"),
+            Error::NoField => ("no_field", "no such field, or it can not be written")
         }
     }
 

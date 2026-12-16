@@ -34,7 +34,7 @@ fn hash_key(h: &mut Heap, img: &dyn KStrs, k: Value) -> u32 {
         Value::Int(i) => (i as u32).wrapping_mul(0x9e37_79b1),
         Value::Float(f) => f.to_bits().wrapping_mul(0x9e37_79b1),
         Value::Bool(b) => b as u32 + 1,
-        Value::Table(i) | Value::Func(i) | Value::Builtin(i) => (i as u32).wrapping_mul(0x9e37_79b1),
+        Value::Table(i) | Value::Func(i) | Value::Builtin(i) | Value::Live(i) => (i as u32).wrapping_mul(0x9e37_79b1),
         Value::Nil => 0,
     }
 }

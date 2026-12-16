@@ -17,6 +17,9 @@ pub enum Value {
     Func(u16),
     /// builtin: below 0x8000 this crate, else 0x8000 | host id
     Builtin(u16),
+    /// live table of the host: reads and writes of its fields call the host at once
+    /// (docs/design.md, 12)
+    Live(u16),
 }
 
 impl Value {
@@ -39,7 +42,7 @@ impl Value {
             Value::Bool(_) => "boolean",
             Value::Int(_) | Value::Float(_) => "number",
             Value::KStr(_) | Value::HStr(_) => "string",
-            Value::Table(_) => "table",
+            Value::Table(_) | Value::Live(_) => "table",
             Value::Func(_) | Value::Builtin(_) => "function",
         }
     }
@@ -65,6 +68,7 @@ impl Value {
             Value::Table(i) => (6, i as u32),
             Value::Func(i) => (7, i as u32),
             Value::Builtin(i) => (8, i as u32),
+            Value::Live(i) => (9, i as u32),
         };
         let q = p.to_le_bytes();
         [t, 0, 0, 0, q[0], q[1], q[2], q[3]]
@@ -83,6 +87,7 @@ impl Value {
             6 => Value::Table(s),
             7 => Value::Func(s),
             8 => Value::Builtin(s),
+            9 => Value::Live(s),
             _ => Value::Nil,
         }
     }

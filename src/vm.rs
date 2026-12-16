@@ -66,6 +66,20 @@ pub trait Host {
     fn module(&mut self, _name: &[u8], _out: &mut [u8]) -> Result<usize, Error> {
         Err(Error::ModuleMissing)
     }
+    /// the live table number `i` that starts in the global table: its name and its id (the
+    /// `Value::Live` id). None at the end of the list. the default: no live tables
+    fn global_live(&self, _i: usize) -> Option<(&[u8], u16)> {
+        None
+    }
+    /// read field `key` of live table `id`. only numbers, booleans, strings and nil cross; a
+    /// string result is made with `cx.str_from` and must be returned at once (docs/design.md, 12)
+    fn live_get(&mut self, _id: u16, _key: Value, _cx: &mut Ctx<'_, '_, '_>) -> Result<Value, Error> {
+        Err(Error::Index)
+    }
+    /// write field `key` of live table `id` (read the key and a string value with `cx.bytes`)
+    fn live_set(&mut self, _id: u16, _key: Value, _val: Value, _cx: &mut Ctx<'_, '_, '_>) -> Result<(), Error> {
+        Err(Error::Index)
+    }
 }
 
 pub struct Vm<'p, 'm> {
@@ -545,11 +559,11 @@ impl<'p, 'm> Vm<'p, 'm> {
                 SETSLOT => self.stack[cur.sb + fbx(w)] = r!(a),
                 GETGLOBAL => {
                     let t = self.globals(host)?;
-                    r!(a) = self.index(t, Value::KStr(cur.m << 12 | fbx(w) as u16))?;
+                    r!(a) = self.index(host, t, Value::KStr(cur.m << 12 | fbx(w) as u16))?;
                 }
                 SETGLOBAL => {
                     let t = self.globals(host)?;
-                    self.set_index(t, Value::KStr(cur.m << 12 | fbx(w) as u16), r!(a))?;
+                    self.set_index(host, t, Value::KStr(cur.m << 12 | fbx(w) as u16), r!(a))?;
                 }
                 GETFUNC => r!(a) = Value::Func(cur.m << 12 | fbx(w) as u16),
                 GETNAT => r!(a) = Value::Builtin(self.imports[cur.m as usize][fbx(w)]),
@@ -558,15 +572,15 @@ impl<'p, 'm> Vm<'p, 'm> {
                     let t = table::new(&mut self.heap, &self.stack[..hi], b, c)?;
                     r!(a) = Value::Table(t);
                 }
-                GETTABLE => r!(a) = self.index(r!(b), r!(c))?,
-                SETTABLE => self.set_index(r!(a), r!(b), r!(c))?,
-                GETFIELD => r!(a) = self.index(r!(b), Value::KStr(cur.m << 12 | c as u16))?,
-                SETFIELD => self.set_index(r!(a), Value::KStr(cur.m << 12 | b as u16), r!(c))?,
+                GETTABLE => r!(a) = self.index(host, r!(b), r!(c))?,
+                SETTABLE => self.set_index(host, r!(a), r!(b), r!(c))?,
+                GETFIELD => r!(a) = self.index(host, r!(b), Value::KStr(cur.m << 12 | c as u16))?,
+                SETFIELD => self.set_index(host, r!(a), Value::KStr(cur.m << 12 | b as u16), r!(c))?,
                 SETLIST => self.setlist(base, a, b, c)?,
                 SELF => {
                     let obj = r!(b);
                     r!(a + 1) = obj;
-                    r!(a) = self.method(obj, cur.m << 12 | c as u16)?;
+                    r!(a) = self.method(host, obj, cur.m << 12 | c as u16)?;
                 }
                 ADD..=SHR => r!(a) = arith(opc(w), r!(b), r!(c))?,
                 UNM => {
@@ -643,7 +657,7 @@ impl<'p, 'm> Vm<'p, 'm> {
                     }
                 }
                 IPAIRS => {
-                    if !self.ipairs(base + a)? {
+                    if !self.ipairs(host, base + a)? {
                         cur.pc = (cur.pc as i64 + fsbx(w) as i64) as usize;
                     }
                 }
@@ -659,18 +673,31 @@ impl<'p, 'm> Vm<'p, 'm> {
 
     // table access
 
-    fn index(&mut self, obj: Value, k: Value) -> Result<Value, Error> {
+    fn index(&mut self, host: &mut dyn Host, obj: Value, k: Value) -> Result<Value, Error> {
         match obj {
             Value::Table(t) => table::get(&mut self.heap, view!(self), t, k),
+            Value::Live(id) => self.live_get(host, id, k),
             _ => Err(Error::Index),
         }
     }
 
-    fn set_index(&mut self, obj: Value, k: Value, v: Value) -> Result<(), Error> {
+    fn set_index(&mut self, host: &mut dyn Host, obj: Value, k: Value, v: Value) -> Result<(), Error> {
         match obj {
             Value::Table(t) => self.tset(t, k, v),
+            Value::Live(id) => {
+                let base = self.hi;
+                let mut cx = Ctx { vm: &mut *self, host: None, base, nargs: 0, nret: 0 };
+                host.live_set(id, k, v, &mut cx)
+            }
             _ => Err(Error::Index),
         }
+    }
+
+    /// a read of a live table: the host gets a context whose first free cell is `hi`
+    fn live_get(&mut self, host: &mut dyn Host, id: u16, k: Value) -> Result<Value, Error> {
+        let base = self.hi;
+        let mut cx = Ctx { vm: &mut *self, host: None, base, nargs: 0, nret: 0 };
+        host.live_get(id, k, &mut cx)
     }
 
     fn setlist(&mut self, base: usize, a: usize, b: usize, c: usize) -> Result<(), Error> {
@@ -690,9 +717,10 @@ impl<'p, 'm> Vm<'p, 'm> {
     }
 
     /// R[B][K[C]] for SELF: a table field, or the builtin string.<name> for a string
-    fn method(&mut self, obj: Value, k: u16) -> Result<Value, Error> {
+    fn method(&mut self, host: &mut dyn Host, obj: Value, k: u16) -> Result<Value, Error> {
         match obj {
             Value::Table(t) => table::get(&mut self.heap, view!(self), t, Value::KStr(k)),
+            Value::Live(id) => self.live_get(host, id, Value::KStr(k)),
             v if v.is_str() => {
                 let name = self.kstr_global(k).ok_or(Error::BadCode)?;
                 let id = builtins::find_method(b"string.", name).ok_or(Error::Index)?;
@@ -706,6 +734,7 @@ impl<'p, 'm> Vm<'p, 'm> {
         match v {
             Value::Table(t) => Ok(Value::Int(table::len(&mut self.heap, view!(self), t)?)),
             s if s.is_str() => Ok(Value::Int(self.bytes(s).map_or(0, |b| b.len()) as i32)),
+            Value::Live(_) => Ok(Value::Int(0)),
             _ => Err(Error::Index),
         }
     }
@@ -825,11 +854,15 @@ impl<'p, 'm> Vm<'p, 'm> {
     }
 
     /// ipairs step: true when there is an element
-    fn ipairs(&mut self, a: usize) -> Result<bool, Error> {
-        let Value::Table(t) = self.stack[a] else { return Err(Error::Index) };
+    fn ipairs(&mut self, host: &mut dyn Host, a: usize) -> Result<bool, Error> {
+        let obj = self.stack[a];
         let Value::Int(s) = self.stack[a + 1] else { return Err(Error::BadCode) };
         let i = s.checked_add(1).ok_or(Error::BadCode)?;
-        let v = table::get(&mut self.heap, view!(self), t, Value::Int(i))?;
+        let v = match obj {
+            Value::Table(t) => table::get(&mut self.heap, view!(self), t, Value::Int(i))?,
+            Value::Live(id) => self.live_get(host, id, Value::Int(i))?,
+            _ => return Err(Error::Index),
+        };
         if v.is_nil() {
             return Ok(false);
         }
@@ -841,7 +874,11 @@ impl<'p, 'm> Vm<'p, 'm> {
 
     /// pairs step: true when there is an entry
     fn pairs(&mut self, a: usize) -> Result<bool, Error> {
-        let Value::Table(t) = self.stack[a] else { return Err(Error::Index) };
+        let t = match self.stack[a] {
+            Value::Table(t) => t,
+            Value::Live(_) => return Ok(false),
+            _ => return Err(Error::Index),
+        };
         let Value::Int(s) = self.stack[a + 1] else { return Err(Error::BadCode) };
         let Some((p, k, v)) = table::next(&self.heap, t, s.max(0) as usize)? else {
             return Ok(false);
@@ -876,6 +913,11 @@ impl Vm<'_, '_> {
             }
             i += 1;
         }
+        i = 0;
+        while let Some((name, id)) = host.global_live(i) {
+            self.define(t, name, Value::Live(id))?;
+            i += 1;
+        }
         self.define(t, b"_G", Value::Table(t))?;
         Ok(Value::Table(t))
     }
@@ -886,6 +928,30 @@ impl Vm<'_, '_> {
         let ki = self.fb - 2;
         self.stack[ki] = Value::HStr(s);
         let r = self.tset(t, Value::HStr(s), v);
+        self.stack[ki] = Value::Nil;
+        r
+    }
+
+    /// set the step budget of the next `start` / `call` (a tick of the console)
+    pub fn set_steps(&mut self, n: u32) {
+        self.lim.steps = n;
+    }
+
+    /// the global variable `name` (nil when there is none). the string key is made in the heap
+    /// for the lookup
+    pub fn global(&mut self, host: &mut dyn Host, name: &[u8]) -> Result<Value, Error> {
+        let t = self.globals(host)?;
+        self.field(t, name)
+    }
+
+    /// field `name` of a table value (nil for anything else); a lookup, no side effects
+    pub fn field(&mut self, t: Value, name: &[u8]) -> Result<Value, Error> {
+        let Value::Table(h) = t else { return Ok(Value::Nil) };
+        let s = self.new_str(name.len())?;
+        self.heap.str_write(s, 0, name);
+        let ki = self.fb - 2;
+        self.stack[ki] = Value::HStr(s);
+        let r = table::get(&mut self.heap, view!(self), h, Value::HStr(s));
         self.stack[ki] = Value::Nil;
         r
     }

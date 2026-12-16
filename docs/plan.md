@@ -79,7 +79,7 @@ emulator runs on the board unchanged.
 - Input: a cross (up, down, left, right), A, B, Start, Select, a Menu key that Lua never sees
   (always back to the cartridge menu), a two axis joystick with its press, the encoder with its
   press, KEY0.
-- In Lua: `btn.a`, `btn.up` (held now, 0 or 1), `btnp.a` (pressed in this tick), `stick.x`,
+- In Lua: `btn.a`, `btn.up` (held now, true or false), `btnp.a` (pressed in this tick), `stick.x`,
   `stick.y` (-1.0..1.0 with a dead zone, centre calibrated at start), `enc.count`, `enc.delta`
   (the encoder runs on a timer in encoder mode, no lost steps).
 - Emulator: a page in the browser served by the Rust tool on this computer only (no
@@ -135,7 +135,7 @@ register.
 |---|---|---|
 | 1 | Image format, loader with checks, the machine, heap and collector, tables, numbers, the library, limits, error codes, the assembler: **done** | tests for every instruction, error and limit; numbers match the reference data |
 | 2 | The translator of `.lua` text into bytecode, one Rust code for PC and chip (feature `source`), reading the text in pieces, `require` between files, a `.bat` for the PC: **done** | small programs give the same results as real Lua 5.4 in 32 bit mode; errors name file and line |
-| 3 | The host interface: live tables (mode, gpio, adc, pwm), buttons, time, text output, events; the PC model of the pins | tests on the PC model; Lust can implement it |
+| 3 | The host interface: live tables (mode, gpio, adc, pwm), buttons, time, text output, events; the PC model of the pins; the console host (`src/console`) and the emulator in the browser (`lua32 emu`, `emu.bat`): **done** | tests on the PC model; Lust can implement it |
 | 4 | On the BlackPill: own startup code (no cortex-m-rt), real pins (LED PC13, a button, a potentiometer on ADC, PWM), running from flash and from RAM; measurement of code size, RAM and speed | numbers in docs; the LED blinks from Lua |
 | 5 | Cartridges: microSD over SPI, own FAT32 reader, the menu, hot removal | a card with two cartridges; pulling it does not hang the board |
 | 6 | Documentation and guide: what is in the subset, how to write cartridges | README.md, README.ru.md, docs in two languages agree |

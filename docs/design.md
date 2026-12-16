@@ -218,7 +218,7 @@ Step 1 decisions for section 5:
 
 ```rust
 pub enum Value { Nil, Bool(bool), Int(i32), Float(f32), KStr(u16), HStr(u16),
-                 Table(u16), Func(u16), Builtin(u16) }       // 8 bytes, Copy, Default = Nil
+                 Table(u16), Func(u16), Builtin(u16), Live(u16) } // 8 bytes (Live: section 12), Copy, Default = Nil
 pub struct Frame { .. }                                      // Copy, Frame::EMPTY
 pub struct Mem<'m> { pub stack: &'m mut [Value], pub frames: &'m mut [Frame], pub heap: &'m mut [u8] }
 pub struct Limits { pub steps: u32, pub depth: u16, pub str_max: u16 }
@@ -411,7 +411,7 @@ with `table_new` must go to `ret` (or into a live table) before the next allocat
 `Error` is a small enum; `code()` gives a short name, `hint()` one line of advice. Codes:
 `bad_image bad_code unknown_native steps depth stack heap_full bad_ref arith compare concat index
 call table_index_nil table_index_nan div_zero mod_zero bitwise str_too_long args user
-for_init for_limit for_step for_step_zero module_missing module_cycle module_load module_limit`.
+for_init for_limit for_step for_step_zero module_missing module_cycle module_load module_limit pin_mode pin_busy no_field`.
 `error(v)` gives `user`; `error_value()` gives v. A fault reports the function and pc where it
 happened; `line_of` turns them into a source line when the image has lines.
 
@@ -534,3 +534,114 @@ another 1.0 KB); with the translator (`compile` called on a text, 16 KB work are
 (error hints, keywords). The budget of
 32 KB is for the machine; the translator on the chip is extra and has to fit in the rest of the
 512 KB flash.
+
+## 12. The host interface and the emulator (step 3)
+
+Machine side (always built, no feature):
+- Live tables: a value kind `Value::Live(u16)` (Value stays 8 bytes; encode tag 9). `type()` gives
+  "table" (as Lua would for a proxy), `tostring` gives `live: N`, `==` compares the ids, a live
+  table may be a table key. `Host` got three methods with defaults:
+  `global_live(i) -> Option<(name, id)>` (the live tables that start in `_G`, like
+  `global_name`), `live_get(id, key, cx) -> Result<Value, Error>` and
+  `live_set(id, key, value, cx) -> Result<(), Error>` (default: `index`). `cx` is a `Ctx` with no
+  arguments: read keys and string values with `cx.bytes`, make a string result with
+  `cx.str_from` and return it at once. `Ctx::call` is not possible there (`call`).
+- Where it applies: GETFIELD, GETTABLE, GETGLOBAL (a global that holds a live table), SELF (reads
+  the field, then calls it with the live table as first argument) call `live_get`; SETFIELD and
+  SETTABLE call `live_set`; `ipairs` calls `live_get(Int(1))`, `live_get(Int(2))` ... until nil;
+  `pairs` gives no entries; `#` gives 0. SETLIST, `table.*` and other builtins see a live table
+  as a wrong argument (`args`). Reads and writes happen at once, one host call each.
+- Added: `Vm::global(host, name)` (a global variable by name), `Vm::field(table, name)` (a field
+  of a table value), `Vm::set_steps(n)` (the budget of the next `start` / `call`).
+- Errors added to section 9: `pin_mode` (the pin is not in a mode that allows this), `pin_busy`
+  (the firmware uses the pin), `no_field` (no such field, or it can not be written).
+
+The console (`src/console`, no_std, no alloc, no unsafe; the same code runs on the chip later):
+- `Board` is the small trait under it: `pin_mode pin_read pin_write adc pwm_duty pwm_freq key
+  encoder millis print module` (`module` is for `require`, default: missing). Pins are indexes
+  into the one pin table `console/pins.rs` (`PINS`, from docs/plan.md: name, use, ADC, timer).
+  `Console<B: Board>` is a `Host`: it gives `print` and the live tables below, keeps the pin
+  modes, samples keys, joystick and encoder once per tick, and drives the cartridge:
+  `init(vm)` (main chunk, then `init()`), `tick(vm, dt)` (`tick(dt)`), `Ticker` (how many ticks
+  are due at a rate from a clock in ms, at most 5 at once after a pause), `fault_msg` (a message
+  `file:line: code: hint` built without core::fmt in a 200 byte `Msg`). `TextScreen`: what
+  `print` writes, 40 columns x 32 rows (6x10 pixel cells of the 240x320 display), long lines wrap.
+- Lua API as built (a cartridge defines `function init()` once and `function tick(dt)`, `dt` a
+  float in seconds; both optional; each call gets the step budget of the settings):
+
+```lua
+mode.PC13 = "out"     -- "in" "in_pullup" "in_pulldown" "out" "analog" "pwm"; mode.PC13 reads it back
+gpio.PC13 = 1         -- out mode only: 0/1, true/false; gpio.PA9 reads (in modes and out): 0 or 1
+adc.PA1               -- 0..4095; allowed for the joystick axes PA1, PA2 (read only) and for a free pin in mode "analog"
+pwm.PA9 = 0.25        -- pwm mode only, duty clamped to 0..1; pwm.PA9 reads it back
+pwm.freq = 20000      -- Hz, 1..1000000; pwm.freq reads it
+btn.up btn.down btn.left btn.right btn.a btn.b btn.start btn.select btn.stick btn.enc btn.key0
+btnp.<same>           -- true only in the tick where the key went down
+stick.x stick.y       -- float -1..1, dead zone `stick_dead`, centre read at the start of the cartridge
+enc.count enc.delta   -- integers; count since the start, delta in the last tick; `enc_dir` flips the sign
+time.ms()             -- milliseconds since the cartridge started (integer, wraps)
+print(...)            -- like Lua's, to the text console
+```
+- Errors: an unknown pin or key name gives `no_field` (a typo is not silently nil); a pin of the
+  firmware (display, card, keys, encoder, joystick press, USB, SWD, crystals; PA9 and PA10 while
+  `serial` is true) gives `pin_busy`; a wrong mode, a pin without ADC or timer, gpio write when
+  not in `out`, adc of a free pin that is not in `analog` give `pin_mode`; a bad value gives
+  `args`. Writing to `btn`, `btnp`, `stick`, `enc`, `time`, `adc` gives `no_field`. The Menu key
+  (PA0) is not in `btn`: the firmware handles it (`Console::menu_pressed`).
+- Decisions where the plan was open: `btn` and `btnp` give booleans, not 0 and 1 (in Lua 0 is
+  true, so `if btn.a then` would always run); `key0` is the same key as `start` (KEY0 of the
+  module is on PB9, which the pin table gives to Start); with the draft pin map no ADC pin is
+  free (PA0-PA7, PB0, PB1 are all used), so `adc` is allowed on the two joystick axes, read only;
+  the LED PC13 is on when the pin is low (as on the board; the emulator draws it like that);
+  `time.ms` is a live field that returns a host function (`time.ms()` works, `time.ms` alone is a
+  value too).
+- Settings (`console/settings.rs`): `settings::load(text, scratch)` translates and runs
+  `settings.lua` with the machine (a little memory on the stack, 20000 steps, no host functions),
+  takes the fields from the table it returns: `rotation brightness volume autostart stick_dead
+  enc_dir serial heap_kb steps rate` (a table of known fields, each with a check and a default;
+  `rate`, ticks per second, default 50, was added). Needs the feature `source`. Result: the
+  settings and a message (empty when fine). Syntax or run error: all defaults and
+  `settings.lua:LINE: code: hint`; a field with a wrong value: its default and
+  `settings.lua: <field> must be ...` (the first one). Unknown fields are ignored.
+- Size (measured, thumbv7em-none-eabihf, opt-level z, lto, panic abort, minimal firmware
+  `/home/claude/measure/fw_con`): the machine with live tables `.text` 38322 + `.rodata` 1412
+  (before step 3: 38050 + 1384); with the console (Console, Board, Ticker, fault_msg, all error
+  hints) `.text` 42578 + `.rodata` 4472, so the console is about 4.3 KB of code and 3.1 KB of
+  constants (1.7 KB of them are the hint lines of the errors, which `fault_msg` makes
+  reachable); with the translator and the settings loader on top `.text` 64900 + `.rodata` 7292
+  (translator alone: 58980 + 3544). The 32 KB budget is for the machine; the console is a host
+  module like the translator.
+
+The PC model (`console/pc.rs`, feature std): `ModelBoard` is the board in memory (keys, ADC per
+pin, encoder position, input levels and output latches, pwm duty, the clock `now_ms` set by the
+driver, the text screen, the card folder and a card-in flag). `Bufs` + `Cart` load main.lua from
+text and run it: `Cart::start(bufs, console, src, name)`, `cart.tick(console, dt)`; errors are
+messages ready to show. Tests (`tests/console.rs`) drive cartridges tick by tick: an LED blinker,
+a counter with `btnp`, a joystick dot, the encoder, adc, pwm, `pin_busy`, settings.
+
+The emulator (`src/emu`, feature std, no dependencies): `lua32 emu <cartridge folder>`:
+- The folder holds main.lua (`require` resolves inside it); its parent is the card and may hold
+  settings.lua (read at every start). One thread: the loop accepts the pending connections,
+  answers them, runs the ticks that are due (settings `rate`), sleeps 2 ms. Port 8032, or any free
+  port; `std::net::TcpListener` on 127.0.0.1 only; a request whose Host header is not 127.0.0.1 or
+  localhost gets 403 (a page of another site can not press keys). Opens the browser (Windows
+  `cmd /c start "" URL`, macOS `open`, else `xdg-open`; failures are ignored, the URL is printed).
+- Routes: `GET /` the page (`emu/page.rs`, one HTML file with inline CSS and JS), `GET /state`
+  state as lines of text (format in `emu/http.rs`: `status`, `msg`, `cart`, `tick`, `card`, `led`,
+  `keys`, `stick`, `enc`, `rate`, `adc`, `pin`, `t` / `e` rows of the display), `POST /input`
+  input lines (`key <name> <0|1>`, `stick x y`, `enc d`, `adc PIN raw`, `pin PIN 0|1`, `card 0|1`,
+  `restart`). `emu::http::handle(app, request)` is a plain function, tested without a socket.
+- The page: the display as a canvas 240x320 drawn 2x (the text console; drawing comes with the
+  graphics step), drawn keys (mouse) and the keyboard (arrows, Z = A, X = B, Enter = Start,
+  Shift = Select, Escape = Menu, `,` and `.` turn the encoder), the joystick (a circle dragged
+  with the mouse; it sets the ADC values of PA1 and PA2), the encoder (mouse wheel, click =
+  press), the LED PC13, the free pins with mode, level (click an input pin to flip it) and
+  duty, sliders for the ADC pins, a button to pull and insert the card. It polls `/state`
+  every 30 ms and posts input.
+- Menu (Escape, or the button) starts the cartridge again (there is no menu program yet). A
+  runtime error stops the cartridge and shows `file:line: code: hint` in red on the display (and
+  in `msg`). Pulling the card stops the cartridge with a message (a simplification of the plan:
+  real hot removal, where a running program survives and only file reads fail, comes with the card
+  in step 5); inserting it starts the cartridge again, `settings.lua` is read again.
+- `emu.bat` takes a folder dropped on it. `card/demo/main.lua` and `card/settings.lua` are the
+  example card (`emu.bat card\demo`).

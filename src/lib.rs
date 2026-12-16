@@ -7,6 +7,7 @@
 #[macro_use]
 pub mod modules;
 pub mod builtins;
+pub mod console;
 pub mod ctx;
 pub mod error;
 pub mod heap;
@@ -24,6 +25,8 @@ pub mod vm;
 pub mod asm;
 #[cfg(feature = "source")]
 pub mod compile;
+#[cfg(feature = "std")]
+pub mod emu;
 #[cfg(feature = "std")]
 pub mod host_std;
 

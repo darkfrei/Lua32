@@ -121,6 +121,7 @@ pub fn text_of(v: Value, buf: &mut [u8; num::NUM_BUF]) -> usize {
         Value::Table(h) => (b"table: ", h as i32),
         Value::Func(i) => (b"function: ", i as i32),
         Value::Builtin(i) => (b"function: builtin: ", i as i32),
+        Value::Live(i) => (b"live: ", i as i32),
         Value::KStr(_) | Value::HStr(_) => return 0,
     };
     let mut digits = [0u8; num::NUM_BUF];

@@ -59,7 +59,7 @@ pub fn out(vm: &Vm, v: Value) -> O {
         Value::KStr(_) | Value::HStr(_) => {
             O::S(String::from_utf8_lossy(vm.bytes(v).unwrap_or(b"?")).to_string())
         }
-        Value::Table(_) => O::T,
+        Value::Table(_) | Value::Live(_) => O::T,
         Value::Func(_) => O::Fn,
         Value::Builtin(_) => O::Nat,
     }
