@@ -65,6 +65,47 @@ pwm.freq = 20000          -- Hz, per timer; pins on one timer share it
 - Register access needs `unsafe`: it lives in the firmware crate, never in the machine.
 - On the PC the same tables are a model in memory, so tests and the emulator need no hardware.
 
+## The reference console (decided with N, December 2026)
+
+The emulator on the PC and the board do exactly the same console, so a cartridge tested in the
+emulator runs on the board unchanged.
+
+- Board: STM32F411CEU6 BlackPill (Cortex-M4F, 512 KB flash, 128 KB RAM, 100 MHz).
+- Display: N's 2.0 inch TFT module with an EC11 encoder and a key KEY0 (sold as "Estardyn 2,0
+  Zoll TFT LCD-Display mit Drehgeber EC11"). Assumed 240x320, controller ST7789, SPI; to be
+  checked on the module. On SPI1 with DMA, drawn in stripes. Lua sees a palette of 16 colours
+  first (a stripe of 240x16 pixels is about 2 KB), 256 colours maybe later.
+- microSD on its own SPI (SPI2), so loading from the card does not stop the display.
+- Input: a cross (up, down, left, right), A, B, Start, Select, a Menu key that Lua never sees
+  (always back to the cartridge menu), a two axis joystick with its press, the encoder with its
+  press, KEY0.
+- In Lua: `btn.a`, `btn.up` (held now, 0 or 1), `btnp.a` (pressed in this tick), `stick.x`,
+  `stick.y` (-1.0..1.0 with a dead zone, centre calibrated at start), `enc.count`, `enc.delta`
+  (the encoder runs on a timer in encoder mode, no lost steps).
+- Emulator: a page in the browser served by the Rust tool on this computer only (no
+  dependencies, as in Lust): the display scaled 2-3 times, keys on the keyboard and the mouse,
+  the joystick as a circle dragged with the mouse, the encoder on the mouse wheel; the card is a
+  folder on the PC; a button "pull the card" tests hot removal.
+
+### Pins of the BlackPill (draft, to check against the board and the module)
+
+| function | pins |
+|---|---|
+| display SPI1: SCK, MOSI, CS, DC, RST, backlight (PWM) | PA5, PA7, PA4, PA6, PB0, PB1 |
+| microSD SPI2: SCK, MISO, MOSI, CS | PB13, PB14, PB15, PB12 |
+| encoder (TIM4 encoder mode) A, B, press | PB6, PB7, PB8 |
+| KEY0 of the module (Start) | PB9 |
+| joystick X, Y (ADC), press | PA1, PA2, PA3 |
+| up, down, left, right | PA8, PA15, PB3, PB4 |
+| A, B, Select | PB5, PB10, PB2 |
+| Menu (the KEY button of the BlackPill) | PA0 |
+| serial console (USART1) TX, RX | PA9, PA10 |
+| fixed: USB, SWD, crystals, LED | PA11, PA12, PA13, PA14, PC14, PC15, PH0, PH1, PC13 |
+
+Honest result: with all of this almost no pin is left for `gpio` of cartridges (only the LED
+PC13, and PA9/PA10 if the serial console is not needed). Open decision: read the keys through a
+shift register (74HC165, 3 pins for 8 keys) to free about 6 pins for cartridges.
+
 ## Steps
 
 | step | what | done when |
